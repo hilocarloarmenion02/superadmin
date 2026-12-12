@@ -1,4 +1,4 @@
-# Superadmin ↔ Department Gap Register (Initial Evidence-Based Pass)
+# Superadmin ↔ Department Integration Gap Register (Reuse-First)
 
 **Scope checked:** `hilocarloarmenion02/superadmin` (`main`) and `ahron-sys/loxadaacm` (`master`).
 **Not assessed:** Manga & Light Novel and Anime department repositories are not available for this pass. Do not infer their implementation from Superadmin's sandbox adapters or similarly named repositories.
@@ -49,13 +49,16 @@ Keep these separate. Never replace the source event time with the ETL extraction
 
 ## 3. Fix classification
 
-Use these labels consistently:
+Use these labels consistently. Classify the actual cause of the gap, not merely the fact that a field is absent from a Superadmin feed:
 
-- **SQL ONLY:** source data is already present in the central database; a view/query/index or aggregation is sufficient.
-- **SUPERADMIN ONLY:** department data is already captured and accessible, but central extraction, mapping, display, or reconciliation is missing.
-- **DEPARTMENT CHANGE:** the department does not capture the required event or field.
-- **BOTH:** the department must emit/capture data and Superadmin must ingest or present it.
-- **UNVERIFIED:** source repository or runtime evidence is unavailable.
+- **MAPPING / NAMING:** the department already records the information, but names, identifiers, data types, relationships, or field mappings do not line up.
+- **ACCESS / QUERY:** the department already records the information, but Superadmin does not request it or lacks the required read access.
+- **SUPERADMIN PRESENTATION:** the information is already ingested, but a central view, metric, join, or report does not expose it correctly.
+- **DERIVABLE:** the required value can be calculated from existing records/events/timestamps; calculate it centrally rather than asking staff to enter it.
+- **GENUINELY MISSING:** only use after checking the real department schema and workflow and confirming that the source does not record the required fact.
+- **UNVERIFIED:** the correct source repository, live schema, permissions, or runtime evidence is unavailable. Do not prescribe a department change while the gap is unverified.
+
+**Default approach:** reuse existing source data. Fix naming, mapping, queries, permissions, joins, and calculations first. A new Superadmin column/table is justified only when the existing central model cannot faithfully represent an already-existing source fact. A department workflow or data-capture change is a last resort, not the default.
 
 | Gap / opportunity | Initial classification | Why |
 |---|---|---|
@@ -74,7 +77,7 @@ Use these labels consistently:
 
 ### 4.1 Preserve source timestamps in staging
 
-The current staging tables have `extracted_at`, but source timestamps should be retained separately in the source payload or explicit columns. For Merchandise, map at least:
+The current staging tables have `extracted_at`. Preserve source timestamps in the existing source payload where that is sufficient; add explicit central columns only if the current transformations/reports cannot reliably read and retain the source values. For Merchandise, map at least:
 
 - products: `created_at`, `updated_at`;
 - product_variants: `created_at`, `updated_at`;
@@ -324,7 +327,7 @@ This section separates Superadmin's desired source contract, department schemas 
 - order_items: product, quantity, unit price, size, created_at;
 - profiles: customer identity/name/role, created_at.
 
-**Not currently extracted into Superadmin's warehouse contract:**
+**Not currently requested by the inspected Superadmin adapter (this does not mean the department lacks these records):**
 - inventory_movements (movement type, quantity delta, reference, event time);
 - supplier_registry (supplier identity, lead time, active state);
 - payments (provider reference, amount, status, paid_at);
@@ -349,7 +352,7 @@ This section separates Superadmin's desired source contract, department schemas 
 
 **Current Superadmin integration:** no live Manga adapter is wired. org_connectors seeds Manga as sandbox; ETL uses static SANDBOX_MANGA_PRODUCTS and SANDBOX_MANGA_TRANSACTIONS. There is no live extraction of the documented Manga tables.
 
-**Missing from the current Superadmin feed:**
+**Not currently present in the inspected Superadmin feed (source-side existence is unverified):**
 - reader identity and subscription lifecycle;
 - chapter publication events and title/arc relationships;
 - branch-level stock and reserved quantities;
@@ -390,24 +393,28 @@ This section separates Superadmin's desired source contract, department schemas 
 
 **Evidence boundary:** Anime's source repository was not available in this pass. These table names/fields come from Superadmin's ERD; current sandbox status comes from Superadmin's migration and ETL code. Do not treat the ERD as verified live schema.
 
-### 9.4 Cross-department gaps in Superadmin's own model
+### 9.4 Central representation and observability checks (not automatic schema-change requests)
 
-| Central limitation | Impact | Fix assessment |
+These are checks against Superadmin's current model. They do **not** mean that new tables or columns should automatically be created. First inspect the source payloads, existing mappings, and downstream queries.
+
+| Observed limitation | First correction to attempt | Add central schema only if |
 |---|---|---|
-| stg_products and stg_transactions have extracted_at, but no first-class source-created/source-updated/event timestamp columns | Source event time can be lost unless retained and consistently extracted from raw_payload | **EASY–MODERATE**: add nullable source timestamp columns and map source values |
-| fact_sales, fact_views, fact_subs, and inventory facts retain loaded_at, but do not consistently retain source event timestamp | Business-time analysis can accidentally use load time | **MODERATE**: add source event timestamp columns and use them for dim_time/latency measures |
-| fact_inventory_snapshot has no branch/location key | Manga branch stock cannot be analyzed by branch | **MODERATE**: add a conformed location/branch dimension and FK, or define snapshot grain by organization + location + product + time |
-| etl_runs has no organization key | Department success is inferred from quality logs, which may be absent | **EASY**: add per-organization ETL run records or an etl_run_organizations child table |
-| Unified staging has no dedicated payments, shipments, returns, watch events, subscriptions, supplier or inventory-movement staging | Extended operations are not represented as first-class central source records | **MODERATE**: add event-grain staging tables only for feeds departments actually expose |
-| fact_views and fact_subs can be populated by static sandbox arrays | BI can look populated even when no live Anime/Manga integration exists | **EASY**: expose source mode/provenance and mark sandbox facts as non-production |
+| `stg_products` and `stg_transactions` expose `extracted_at`, while source timestamps may remain in `raw_payload` | Confirm the adapter selects the source timestamp fields and that transformations preserve/read them correctly | Existing payload/mapping cannot reliably retain or query the source timestamps |
+| Fact tables retain `loaded_at` but may not expose the original business event time | Map the source event timestamp into the existing fact/time-dimension flow; derive durations from source events | The current fact grain/model has no faithful place to retain a required source event timestamp |
+| `fact_inventory_snapshot` has no branch/location key | Check whether the current source and report require branch-level analysis; preserve location in existing payload/mapping if possible | Branch-level inventory is a confirmed requirement and the current grain cannot represent it |
+| `etl_runs` has no direct organization key | Check whether the ETL runner already knows the organization and whether run-to-organization linkage exists elsewhere | Department-level run attribution cannot be reliably derived or joined from existing records |
+| No dedicated central staging tables for some operational event types | Check whether existing generic staging/raw payload can carry the source records and whether central transformations can consume them | A distinct event grain, retention, or relationship cannot be represented safely in the existing staging model |
+| Sandbox arrays can populate facts without live department feeds | Correct source-mode labels, connector status, and report provenance; keep sandbox clearly separate from production | A missing provenance field prevents the system from distinguishing sandbox from live source data |
 
-### 9.5 Recommended easy-first execution order
+### 9.5 Reuse-first correction order
 
-1. Add source timestamp preservation to Superadmin staging/facts; keep source_event_at, extracted_at, and loaded_at distinct. No department workflow change.
-2. Extend Merchandise extraction to select orders.updated_at if present, and map existing operational event tables only after schema/RLS verification.
-3. Add read-only Superadmin SQL views for order/payment/shipment/return/inventory timelines and elapsed durations once those events are staged.
-4. Replace Manga/Anime sandbox feeds only after their correct repositories and live Supabase schemas are available; do not invent source fields from the ERD.
-5. Add branch/location grain and organization-scoped ETL observability where reports require them.
-6. Keep active decisions and human observations as deliberate inputs; do not convert them into fake passive fields.
+1. Verify each department's real source schema, exact table/column names, identifiers, relationships, and read permissions.
+2. Compare those source fields with the Superadmin adapter's select lists and field maps. Correct naming and mapping mismatches first.
+3. Request existing tables/events that Superadmin currently omits, but only after confirming they exist and are accessible.
+4. Preserve source timestamps and identifiers through the existing raw/staging path. Keep source event time, `extracted_at`, and `loaded_at` distinct.
+5. Use SQL views and transformations for derived durations, lifecycle metrics, and reconciliations wherever existing records make them calculable.
+6. Change Superadmin's schema only when a verified source fact cannot be represented or queried reliably in the current model.
+7. Request a department workflow/data-capture change only when the required fact is confirmed genuinely absent and cannot be derived or obtained from another existing system.
+8. Keep Manga and Anime unverified until their correct repositories and live schemas are identified; do not turn ERD-only table names into implementation requirements.
 
-**Overall assessment:** The easiest reliable wins are in Superadmin's own timestamp lineage and Merchandise's already-fetched core records. Merchandise operational extensions are a moderate adapter/staging task. Manga and Anime are not an easy SQL-only fix: their current Superadmin feeds are explicitly sandbox data, so live integrations require their real source repositories/schemas and credentials. No production database or department workflow was changed by this documentation assessment.
+**Overall assessment:** Most confirmed Merchandise opportunities should first be treated as adapter/query/mapping work over data the department already records. Manga and Anime cannot yet be classified as department deficiencies because their correct source repositories and live schemas have not been verified. Do not build new department forms or duplicate fields to satisfy Superadmin naming conventions. This document is an integration correction register, not a request to expand department workflows.
