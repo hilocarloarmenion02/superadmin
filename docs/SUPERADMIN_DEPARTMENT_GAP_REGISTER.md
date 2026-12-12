@@ -308,3 +308,106 @@ This keeps the existing operator-role definition (active Superadmin profile) and
 ## 8. Evidence boundaries
 
 This register is based on repository files, not a live database query. A migration in Git proves intended schema/code history; it does not prove that it has been applied to production, that data exists, or that a connector succeeds. All runtime status must be established by running the diagnostics and checking the current deployment/database.
+
+## 9. Department-by-department contract comparison (Superadmin expectation vs current adapter)
+
+This section separates Superadmin's desired source contract, department schemas documented in the Superadmin ERD, and what the current Superadmin adapter actually requests and loads. A documented department table is not proof that it exists in the live production database. A sandbox row is not a live department record.
+
+### 9.1 Merchandise (LOXADA ACM)
+
+**Superadmin expects:** products, variants, orders, order items, profiles, stock/reserved quantities, sales/payment status, and product/customer identifiers. Its wider ERD also describes inventory movements, suppliers, payments, shipments, and returns.
+
+**Current connector actually requests:**
+- products: catalog attributes, created_at, updated_at;
+- product_variants: size, stock, reserved stock, created_at, updated_at;
+- orders: customer, status, payment status/method, currency, total, created_at;
+- order_items: product, quantity, unit price, size, created_at;
+- profiles: customer identity/name/role, created_at.
+
+**Not currently extracted into Superadmin's warehouse contract:**
+- inventory_movements (movement type, quantity delta, reference, event time);
+- supplier_registry (supplier identity, lead time, active state);
+- payments (provider reference, amount, status, paid_at);
+- shipments (carrier/tracking/status, shipped_at, delivered_at);
+- returns (reason/status/refund amount, requested_at);
+- order updated_at and payment/status transition history, where present.
+
+**Assessment**
+- Product/variant/order/order-item/profile timestamps: **EASY — Superadmin-only mapping**, because the connector already fetches these rows and some source timestamps. Preserve source timestamps rather than replacing them with ETL time.
+- Order update/status lifecycle: **EASY–MODERATE — Superadmin mapping**, if source fields/history exist; current order select omits updated_at.
+- Payment, shipment, return and inventory-movement timelines: **MODERATE — adapter + staging/fact/view changes**, provided source tables and permissions exist. No department workflow change is needed just to expose timestamps already recorded.
+- Supplier performance and contractual compensation: **MODERATE–HARD**. Supplier master/lead-time data can be mapped, but quotation, commitment, acceptance, payable, credit and settlement facts require source records and human approvals where those are genuine decisions.
+- Return reason, inspection outcome, remedy choice and exception explanation: **ACTIVE information**, not passive extraction unless already recorded by a workflow.
+
+**Limitation:** the Merchandise ERD documents these operational tables, but current connector code does not request them. Confirm actual production schema and service-role/RLS access before adding queries.
+
+### 9.2 Manga & Light Novel
+
+**Superadmin expects:** publication catalog and sales for fact_sales; reader/subscription records for fact_subs; title/IP metadata and chapter/arc hierarchy for dimensions; branch inventory for stock reporting.
+
+**Department schema documented in Superadmin ERD:** manga_readers, ip_titles, publications, chapters, branch_inventory, reader_subscriptions, manga_orders, and manga_order_lines.
+
+**Current Superadmin integration:** no live Manga adapter is wired. org_connectors seeds Manga as sandbox; ETL uses static SANDBOX_MANGA_PRODUCTS and SANDBOX_MANGA_TRANSACTIONS. There is no live extraction of the documented Manga tables.
+
+**Missing from the current Superadmin feed:**
+- reader identity and subscription lifecycle;
+- chapter publication events and title/arc relationships;
+- branch-level stock and reserved quantities;
+- order header and line-level source identifiers/timestamps;
+- source-native order, payment and fulfillment event times.
+
+**Assessment**
+- ETL/load timestamps and timestamps already in source rows: **EASY once a live connector exists**, because Superadmin can capture extraction/load times automatically and map source event times.
+- Publications, orders and order lines into staging and fact_sales: **MODERATE — new live adapter and field mapping**.
+- Reader subscriptions into fact_subs: **MODERATE — adapter plus subscription fact mapping**.
+- Branch inventory into fact_inventory_snapshot: **MODERATE — adapter plus branch/location-aware inventory grain**. Current fact table has no branch key, so branch-level reporting needs a schema extension if branch detail must be retained.
+- Chapter/arc/title metadata: **MODERATE — dimension mapping**, with a source-to-Superadmin key/slug contract.
+- Missing human facts (editorial approval, print inspection, cancellation reason, etc.): **ACTIVE / workflow-dependent**, not an automatic timestamp fix.
+
+**Evidence boundary:** Manga's source repository was not available in this pass. These table names/fields come from Superadmin's ERD, while current sandbox status comes from Superadmin's migration and ETL code. Do not treat the ERD as verified live schema.
+
+### 9.3 Anime
+
+**Superadmin expects:** series/title, arcs, characters, episode/watch completion events for fact_views, and streaming subscription/MRR events for fact_subs.
+
+**Department schema documented in Superadmin ERD:** anime_users, anime_series, story_arcs, anime_characters, episodes, streaming_plans, anime_subscriptions, and watch_sessions.
+
+**Current Superadmin integration:** no live Anime adapter is wired. org_connectors seeds Anime as sandbox; ETL loads static SANDBOX_ANIME_PRODUCTS, SANDBOX_WATCH_FACTS, and SANDBOX_SUBSCRIPTION_FACTS.
+
+**Missing from the current Superadmin feed:**
+- live user and series catalog;
+- episode, arc and featured-character relationships;
+- actual watch-session events, duration and completion percentage;
+- subscription lifecycle, plan, start/cancel events and MRR;
+- source-native timestamps and identifiers for deduplication.
+
+**Assessment**
+- Automatic extraction/load telemetry: **EASY after a live connector exists**.
+- Series/episode/arc/character dimensions: **MODERATE — new live adapter and dimension mapping**.
+- Watch sessions to fact_views: **MODERATE — new adapter and event-grain/deduplication mapping**.
+- Subscription lifecycle to fact_subs: **MODERATE — new adapter and subscription fact mapping**.
+- Missing human facts (licensing approval, editorial decisions, exception rationale): **ACTIVE / workflow-dependent**.
+
+**Evidence boundary:** Anime's source repository was not available in this pass. These table names/fields come from Superadmin's ERD; current sandbox status comes from Superadmin's migration and ETL code. Do not treat the ERD as verified live schema.
+
+### 9.4 Cross-department gaps in Superadmin's own model
+
+| Central limitation | Impact | Fix assessment |
+|---|---|---|
+| stg_products and stg_transactions have extracted_at, but no first-class source-created/source-updated/event timestamp columns | Source event time can be lost unless retained and consistently extracted from raw_payload | **EASY–MODERATE**: add nullable source timestamp columns and map source values |
+| fact_sales, fact_views, fact_subs, and inventory facts retain loaded_at, but do not consistently retain source event timestamp | Business-time analysis can accidentally use load time | **MODERATE**: add source event timestamp columns and use them for dim_time/latency measures |
+| fact_inventory_snapshot has no branch/location key | Manga branch stock cannot be analyzed by branch | **MODERATE**: add a conformed location/branch dimension and FK, or define snapshot grain by organization + location + product + time |
+| etl_runs has no organization key | Department success is inferred from quality logs, which may be absent | **EASY**: add per-organization ETL run records or an etl_run_organizations child table |
+| Unified staging has no dedicated payments, shipments, returns, watch events, subscriptions, supplier or inventory-movement staging | Extended operations are not represented as first-class central source records | **MODERATE**: add event-grain staging tables only for feeds departments actually expose |
+| fact_views and fact_subs can be populated by static sandbox arrays | BI can look populated even when no live Anime/Manga integration exists | **EASY**: expose source mode/provenance and mark sandbox facts as non-production |
+
+### 9.5 Recommended easy-first execution order
+
+1. Add source timestamp preservation to Superadmin staging/facts; keep source_event_at, extracted_at, and loaded_at distinct. No department workflow change.
+2. Extend Merchandise extraction to select orders.updated_at if present, and map existing operational event tables only after schema/RLS verification.
+3. Add read-only Superadmin SQL views for order/payment/shipment/return/inventory timelines and elapsed durations once those events are staged.
+4. Replace Manga/Anime sandbox feeds only after their correct repositories and live Supabase schemas are available; do not invent source fields from the ERD.
+5. Add branch/location grain and organization-scoped ETL observability where reports require them.
+6. Keep active decisions and human observations as deliberate inputs; do not convert them into fake passive fields.
+
+**Overall assessment:** The easiest reliable wins are in Superadmin's own timestamp lineage and Merchandise's already-fetched core records. Merchandise operational extensions are a moderate adapter/staging task. Manga and Anime are not an easy SQL-only fix: their current Superadmin feeds are explicitly sandbox data, so live integrations require their real source repositories/schemas and credentials. No production database or department workflow was changed by this documentation assessment.
