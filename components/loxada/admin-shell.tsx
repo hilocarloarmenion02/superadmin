@@ -1,0 +1,397 @@
+"use client";
+
+import { ThemeSwitcher } from "@/components/theme-switcher";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { formatMoney } from "@/lib/currency";
+import { CurrencyCode, LoxadaWorkspaceSnapshot } from "@/lib/types";
+import {
+  Activity,
+  AlertTriangle,
+  BarChart3,
+  Bell,
+  Boxes,
+  Building2,
+  CreditCard,
+  Database,
+  FileSpreadsheet,
+  FileText,
+  Layers,
+  LayoutDashboard,
+  LogOut,
+  Menu,
+  Package,
+  RefreshCw,
+  Settings,
+  Sparkles,
+  Users,
+  UserSquare2,
+  X,
+} from "lucide-react";
+import Link from "next/link";
+import { usePathname, useRouter } from "next/navigation";
+import React, { createContext, useContext, useState } from "react";
+
+interface WorkspaceContextValue {
+  snapshot: LoxadaWorkspaceSnapshot;
+  currency: CurrencyCode;
+  setCurrency: (c: CurrencyCode) => void;
+  money: (usd: number) => string;
+}
+
+const WorkspaceContext = createContext<WorkspaceContextValue | null>(null);
+
+export function useWorkspace() {
+  const ctx = useContext(WorkspaceContext);
+  if (!ctx) {
+    throw new Error("useWorkspace must be used inside AdminShell");
+  }
+  return ctx;
+}
+
+const NAV_GROUPS = [
+  {
+    label: "Executive & Organizations",
+    items: [
+      { href: "/dashboard", label: "Admin Dashboard", icon: LayoutDashboard },
+      { href: "/orgs", label: "Organizations (3)", icon: Building2 },
+      { href: "/orgs/manga", label: "Org A: Manga & LN", icon: Layers },
+      { href: "/orgs/anime", label: "Org B: Anime Stream", icon: Activity },
+      { href: "/orgs/merchandise", label: "Org C: Merchandise", icon: Package },
+    ],
+  },
+  {
+    label: "Multi-Org Operations",
+    items: [
+      { href: "/products", label: "Product Catalog", icon: Package },
+      { href: "/inventory", label: "Inventory Monitor", icon: Boxes },
+      { href: "/transactions", label: "Transactions & Sales", icon: CreditCard },
+      { href: "/customers", label: "Customers", icon: UserSquare2 },
+      { href: "/users", label: "Users & Staff", icon: Users },
+    ],
+  },
+  {
+    label: "DW, OLAP & BI Suite",
+    items: [
+      { href: "/reports", label: "BI Reports", icon: FileSpreadsheet },
+      { href: "/olap", label: "OLAP Cube Explorer", icon: BarChart3 },
+      { href: "/insights", label: "Data Mining & Insights", icon: Sparkles },
+      { href: "/warehouse", label: "ETL & Data Warehouse", icon: Database },
+    ],
+  },
+  {
+    label: "Governance & Docs",
+    items: [
+      { href: "/docs", label: "ERD / DFD / Figma Spec", icon: FileText },
+      { href: "/settings", label: "Profile & Settings", icon: Settings },
+      { href: "/logout", label: "Logout", icon: LogOut },
+    ],
+  },
+];
+
+export function AdminShell({
+  snapshot,
+  children,
+}: {
+  snapshot: LoxadaWorkspaceSnapshot;
+  children: React.ReactNode;
+}) {
+  const pathname = usePathname();
+  const router = useRouter();
+  const [currency, setCurrency] = useState<CurrencyCode>(
+    snapshot.settings.defaultCurrency,
+  );
+  const [mobileOpen, setMobileOpen] = useState(false);
+  const [etlRunning, setEtlRunning] = useState(false);
+  const [etlToast, setEtlToast] = useState<string | null>(null);
+  const [notifOpen, setNotifOpen] = useState(false);
+
+  const lowStockCount = snapshot.products.filter(
+    (p) => p.stockQty <= p.reorderThreshold && p.reorderThreshold > 0,
+  ).length;
+  const warningLogs =
+    snapshot.etlRuns[0]?.logs.filter((l) => l.severity !== "info") ?? [];
+  const notifCount = lowStockCount + warningLogs.length;
+
+  const handleRunEtl = async () => {
+    setEtlRunning(true);
+    setEtlToast(null);
+    try {
+      const res = await fetch("/api/etl/run", { method: "POST" });
+      const data = await res.json();
+      if (res.ok) {
+        setEtlToast(
+          `ETL Synced: ${data.run.recordsLoaded} records • Quality ${data.run.qualityScore}%`,
+        );
+        router.refresh();
+      } else {
+        setEtlToast(data.error || "ETL failed");
+      }
+    } catch {
+      setEtlToast("Network error running ETL");
+    } finally {
+      setEtlRunning(false);
+    }
+  };
+
+  const money = (usd: number) =>
+    formatMoney(usd, currency, snapshot.settings.usdToPhpRate);
+
+  const sidebarContent = (
+    <div className="flex flex-col h-full">
+      <div className="p-4 border-b flex items-center justify-between">
+        <Link href="/dashboard" className="flex items-center gap-2.5">
+          <div className="h-8 w-8 rounded-lg bg-primary text-primary-foreground flex items-center justify-center font-bold text-xs">
+            LX
+          </div>
+          <div>
+            <div className="text-sm font-bold leading-tight">LOXADA</div>
+            <div className="text-[11px] text-muted-foreground">
+              Superadmin &amp; DW
+            </div>
+          </div>
+        </Link>
+        <button
+          className="lg:hidden p-1 rounded hover:bg-accent"
+          onClick={() => setMobileOpen(false)}
+          aria-label="Close sidebar"
+        >
+          <X className="h-4 w-4" />
+        </button>
+      </div>
+
+      <nav className="flex-1 overflow-y-auto p-3 space-y-5">
+        {NAV_GROUPS.map((group) => (
+          <div key={group.label} className="space-y-1">
+            <div className="px-2.5 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
+              {group.label}
+            </div>
+            {group.items.map((item) => {
+              const Icon = item.icon;
+              const active =
+                pathname === item.href ||
+                (item.href !== "/orgs" &&
+                  item.href !== "/dashboard" &&
+                  pathname.startsWith(`${item.href}/`));
+              return (
+                <Link
+                  key={item.href}
+                  href={item.href}
+                  onClick={() => setMobileOpen(false)}
+                  className={`flex items-center gap-2.5 rounded-md px-2.5 py-1.5 text-sm transition-colors ${
+                    active
+                      ? "bg-primary text-primary-foreground font-medium"
+                      : "text-muted-foreground hover:bg-accent hover:text-foreground"
+                  }`}
+                >
+                  <Icon className="h-4 w-4 shrink-0" />
+                  <span className="truncate">{item.label}</span>
+                </Link>
+              );
+            })}
+          </div>
+        ))}
+      </nav>
+
+      <div className="p-3 border-t bg-muted/30">
+        <div className="flex items-center gap-2.5">
+          <div className="h-8 w-8 rounded-full bg-primary/15 text-primary flex items-center justify-center text-xs font-bold">
+            {(snapshot.currentUser?.fullName || "EA").slice(0, 2).toUpperCase()}
+          </div>
+          <div className="min-w-0 flex-1">
+            <div className="text-xs font-semibold truncate">
+              {snapshot.currentUser?.fullName || "Executive Admin"}
+            </div>
+            <div className="text-[11px] text-muted-foreground truncate">
+              {snapshot.currentUser?.role || "superadmin"}
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+
+  return (
+    <WorkspaceContext.Provider
+      value={{ snapshot, currency, setCurrency, money }}
+    >
+      <div className="min-h-screen flex bg-background text-foreground">
+        {/* Desktop Sidebar */}
+        <aside className="hidden lg:flex w-64 shrink-0 flex-col border-r bg-card sticky top-0 h-screen">
+          {sidebarContent}
+        </aside>
+
+        {/* Mobile Drawer */}
+        {mobileOpen && (
+          <div className="fixed inset-0 z-50 lg:hidden flex">
+            <div
+              className="fixed inset-0 bg-black/50"
+              onClick={() => setMobileOpen(false)}
+            />
+            <aside className="relative z-10 w-64 bg-card border-r h-full">
+              {sidebarContent}
+            </aside>
+          </div>
+        )}
+
+        <div className="flex-1 flex flex-col min-w-0">
+          <header className="sticky top-0 z-30 border-b bg-card/95 backdrop-blur px-4 sm:px-6 h-14 flex items-center justify-between gap-3">
+            <div className="flex items-center gap-3 min-w-0">
+              <button
+                className="lg:hidden p-1.5 rounded-md border hover:bg-accent"
+                onClick={() => setMobileOpen(true)}
+                aria-label="Open menu"
+              >
+                <Menu className="h-4 w-4" />
+              </button>
+              <div className="hidden sm:flex items-center gap-2 text-xs text-muted-foreground">
+                <Badge variant="outline" className="font-mono text-[10px]">
+                  {snapshot.settings.companyName}
+                </Badge>
+                <span>•</span>
+                <span className="truncate">
+                  Merch Live:{" "}
+                  <strong className="text-emerald-600 dark:text-emerald-400">
+                    {
+                      snapshot.products.filter(
+                        (p) => p.source === "live_supabase",
+                      ).length
+                    }{" "}
+                    SKUs
+                  </strong>
+                </span>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-2">
+              {etlToast && (
+                <span className="hidden md:inline-block text-xs bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 px-2.5 py-1 rounded-md border border-emerald-500/20">
+                  {etlToast}
+                </span>
+              )}
+
+              <div className="flex items-center rounded-md border p-0.5 text-xs">
+                <button
+                  onClick={() => setCurrency("PHP")}
+                  className={`px-2 py-1 rounded ${
+                    currency === "PHP"
+                      ? "bg-primary text-primary-foreground font-medium"
+                      : "text-muted-foreground hover:text-foreground"
+                  }`}
+                >
+                  PHP ₱
+                </button>
+                <button
+                  onClick={() => setCurrency("USD")}
+                  className={`px-2 py-1 rounded ${
+                    currency === "USD"
+                      ? "bg-primary text-primary-foreground font-medium"
+                      : "text-muted-foreground hover:text-foreground"
+                  }`}
+                >
+                  USD $
+                </button>
+              </div>
+
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={handleRunEtl}
+                disabled={etlRunning}
+                className="gap-1.5 text-xs"
+              >
+                <RefreshCw
+                  className={`h-3.5 w-3.5 ${etlRunning ? "animate-spin" : ""}`}
+                />
+                <span className="hidden sm:inline">
+                  {etlRunning ? "Syncing..." : "Run ETL"}
+                </span>
+              </Button>
+
+              <div className="relative">
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  onClick={() => setNotifOpen((v) => !v)}
+                  className="relative px-2"
+                  aria-label="Notifications"
+                >
+                  <Bell className="h-4 w-4" />
+                  {notifCount > 0 && (
+                    <span className="absolute -top-0.5 -right-0.5 h-4 min-w-[16px] rounded-full bg-amber-500 text-white text-[10px] font-bold flex items-center justify-center px-1">
+                      {notifCount}
+                    </span>
+                  )}
+                </Button>
+                {notifOpen && (
+                  <div className="absolute right-0 mt-2 w-80 rounded-lg border bg-popover p-3 shadow-lg z-50 space-y-2">
+                    <div className="flex items-center justify-between text-xs font-semibold">
+                      <span>Warehouse &amp; Stock Alerts</span>
+                      <button
+                        onClick={() => setNotifOpen(false)}
+                        className="text-muted-foreground hover:text-foreground"
+                      >
+                        Close
+                      </button>
+                    </div>
+                    <div className="text-xs text-muted-foreground space-y-1.5 max-h-60 overflow-y-auto">
+                      {lowStockCount > 0 && (
+                        <Link
+                          href="/inventory"
+                          onClick={() => setNotifOpen(false)}
+                          className="block rounded border p-2 hover:bg-accent"
+                        >
+                          <div className="font-medium text-amber-600 dark:text-amber-400">
+                            {lowStockCount} products at or below reorder threshold
+                          </div>
+                          <div>Review Inventory Monitor →</div>
+                        </Link>
+                      )}
+                      {warningLogs.map((w) => (
+                        <div key={w.id} className="rounded border p-2">
+                          <div className="font-medium text-foreground">
+                            {w.ruleName}
+                          </div>
+                          <div>{w.message}</div>
+                        </div>
+                      ))}
+                      {notifCount === 0 && (
+                        <div>All systems healthy. No alerts.</div>
+                      )}
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              <ThemeSwitcher />
+            </div>
+          </header>
+
+          {!snapshot.schemaMigrated && (
+            <div className="no-print border-b bg-amber-500/10 px-4 sm:px-6 py-2.5 text-xs flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2 text-amber-700 dark:text-amber-300">
+                <AlertTriangle className="h-4 w-4 shrink-0" />
+                <span>
+                  <strong>Superadmin DW tables not initialized yet</strong> in
+                  your Supabase project. Live Merchandise catalog is active, and
+                  write-persistence unlocks once you run{" "}
+                  <code>001_loxada_superadmin_dw.sql</code>.
+                </span>
+              </div>
+              <Link
+                href="/warehouse#setup"
+                className="font-semibold underline underline-offset-2 text-amber-800 dark:text-amber-200"
+              >
+                Open SQL Setup Guide →
+              </Link>
+            </div>
+          )}
+
+          <main className="flex-1 p-4 sm:p-6 max-w-7xl w-full mx-auto">
+            {children}
+          </main>
+        </div>
+      </div>
+    </WorkspaceContext.Provider>
+  );
+}

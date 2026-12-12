@@ -1,0 +1,271 @@
+"use client";
+
+import { useWorkspace } from "@/components/loxada/admin-shell";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import {
+  Card,
+  CardContent,
+  CardDescription,
+  CardHeader,
+  CardTitle,
+} from "@/components/ui/card";
+import { Input } from "@/components/ui/input";
+import { UnifiedTransaction } from "@/lib/types";
+import { Download, Search, X } from "lucide-react";
+import { useMemo, useState } from "react";
+
+export default function TransactionsPage() {
+  const { snapshot, money } = useWorkspace();
+  const [search, setSearch] = useState("");
+  const [orgFilter, setOrgFilter] = useState("all");
+  const [statusFilter, setStatusFilter] = useState("all");
+  const [selectedTx, setSelectedTx] = useState<UnifiedTransaction | null>(null);
+
+  const filtered = useMemo(() => {
+    const q = search.toLowerCase().trim();
+    return snapshot.transactions.filter((t) => {
+      if (orgFilter !== "all" && t.orgSlug !== orgFilter) return false;
+      if (statusFilter !== "all" && t.txStatus !== statusFilter) return false;
+      if (
+        q &&
+        !t.externalTxId.toLowerCase().includes(q) &&
+        !t.customerName.toLowerCase().includes(q) &&
+        !t.productName.toLowerCase().includes(q) &&
+        !t.titleName.toLowerCase().includes(q)
+      ) {
+        return false;
+      }
+      return true;
+    });
+  }, [snapshot.transactions, search, orgFilter, statusFilter]);
+
+  const totalVolume = filtered.reduce((s, t) => s + t.totalAmountUsd, 0);
+  const avgOrder = totalVolume / Math.max(filtered.length, 1);
+
+  const exportCsv = () => {
+    const header = [
+      "TX_ID",
+      "Organization",
+      "Customer",
+      "Title_Series",
+      "Product",
+      "Qty",
+      "Unit_Price_USD",
+      "Total_USD",
+      "Payment_Method",
+      "Payment_Status",
+      "Status",
+      "Date",
+    ];
+    const rows = filtered.map((t) => [
+      t.externalTxId,
+      t.orgName,
+      t.customerName,
+      t.titleName,
+      t.productName,
+      t.quantity,
+      t.unitPriceUsd,
+      t.totalAmountUsd,
+      t.paymentMethod,
+      t.paymentStatus,
+      t.txStatus,
+      t.txDate,
+    ]);
+    const csv = [header, ...rows]
+      .map((r) => r.map((c) => `"${String(c).replace(/"/g, '""')}"`).join(","))
+      .join("\n");
+    const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = "loxada-transactions.csv";
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  return (
+    <div className="space-y-6">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h1 className="text-2xl font-bold tracking-tight">
+            Transaction &amp; Sales Management
+          </h1>
+          <p className="text-sm text-muted-foreground">
+            Consolidated order &amp; line-item sales stream feeding{" "}
+            <code>fact_sales</code> across Loxada organizations.
+          </p>
+        </div>
+        <Button variant="outline" onClick={exportCsv} className="gap-1.5">
+          <Download className="h-4 w-4" /> Export CSV
+        </Button>
+      </div>
+
+      <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+        <Card>
+          <CardHeader className="pb-2">
+            <CardDescription>Filtered Sales Volume</CardDescription>
+          </CardHeader>
+          <CardContent className="text-2xl font-bold">
+            {money(totalVolume)}
+          </CardContent>
+        </Card>
+        <Card>
+          <CardHeader className="pb-2">
+            <CardDescription>Transactions Count</CardDescription>
+          </CardHeader>
+          <CardContent className="text-2xl font-bold">
+            {filtered.length}
+          </CardContent>
+        </Card>
+        <Card>
+          <CardHeader className="pb-2">
+            <CardDescription>Average Line Value</CardDescription>
+          </CardHeader>
+          <CardContent className="text-2xl font-bold">
+            {money(avgOrder)}
+          </CardContent>
+        </Card>
+      </div>
+
+      <Card>
+        <CardHeader className="pb-3">
+          <CardTitle className="text-base">Transaction Ledger</CardTitle>
+        </CardHeader>
+        <CardContent className="space-y-4">
+          <div className="flex flex-wrap gap-3">
+            <div className="relative flex-1 min-w-[220px]">
+              <Search className="h-4 w-4 absolute left-3 top-2.5 text-muted-foreground" />
+              <Input
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder="Search TX ID, customer, product, or IP..."
+                className="pl-9"
+              />
+            </div>
+            <select
+              value={orgFilter}
+              onChange={(e) => setOrgFilter(e.target.value)}
+              className="rounded-md border bg-background px-3 py-2 text-sm"
+            >
+              <option value="all">All Organizations</option>
+              {snapshot.organizations.map((o) => (
+                <option key={o.slug} value={o.slug}>
+                  {o.code} — {o.name}
+                </option>
+              ))}
+            </select>
+            <select
+              value={statusFilter}
+              onChange={(e) => setStatusFilter(e.target.value)}
+              className="rounded-md border bg-background px-3 py-2 text-sm"
+            >
+              <option value="all">All Statuses</option>
+              <option value="completed">Completed</option>
+              <option value="processing">Processing</option>
+              <option value="shipped">Shipped</option>
+              <option value="cancelled">Cancelled</option>
+            </select>
+          </div>
+
+          <div className="overflow-x-auto">
+            <table className="w-full text-xs">
+              <thead>
+                <tr className="border-b text-left text-muted-foreground">
+                  <th className="py-2.5 pr-3">TX ID</th>
+                  <th className="py-2.5 pr-3">Date</th>
+                  <th className="py-2.5 pr-3">Organization</th>
+                  <th className="py-2.5 pr-3">Customer</th>
+                  <th className="py-2.5 pr-3">Product / Item</th>
+                  <th className="py-2.5 pr-3">Qty</th>
+                  <th className="py-2.5 pr-3">Payment</th>
+                  <th className="py-2.5 pr-3">Status</th>
+                  <th className="py-2.5 text-right">Amount</th>
+                </tr>
+              </thead>
+              <tbody>
+                {filtered.map((tx) => (
+                  <tr
+                    key={tx.id}
+                    onClick={() => setSelectedTx(tx)}
+                    className="border-b last:border-0 hover:bg-muted/40 cursor-pointer"
+                  >
+                    <td className="py-2.5 pr-3 font-mono font-medium">
+                      {tx.externalTxId}
+                    </td>
+                    <td className="py-2.5 pr-3 text-muted-foreground">
+                      {tx.txDate.slice(0, 10)}
+                    </td>
+                    <td className="py-2.5 pr-3">{tx.orgName}</td>
+                    <td className="py-2.5 pr-3">{tx.customerName}</td>
+                    <td className="py-2.5 pr-3">{tx.productName}</td>
+                    <td className="py-2.5 pr-3">{tx.quantity}</td>
+                    <td className="py-2.5 pr-3">
+                      {tx.paymentMethod} ({tx.paymentStatus})
+                    </td>
+                    <td className="py-2.5 pr-3">
+                      <Badge variant="outline">{tx.txStatus}</Badge>
+                    </td>
+                    <td className="py-2.5 text-right font-semibold">
+                      {money(tx.totalAmountUsd)}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </CardContent>
+      </Card>
+
+      {selectedTx && (
+        <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
+          <Card className="w-full max-w-md">
+            <CardHeader className="flex flex-row items-center justify-between">
+              <div>
+                <CardTitle className="text-lg">
+                  Transaction {selectedTx.externalTxId}
+                </CardTitle>
+                <CardDescription>{selectedTx.orgName}</CardDescription>
+              </div>
+              <button onClick={() => setSelectedTx(null)}>
+                <X className="h-4 w-4" />
+              </button>
+            </CardHeader>
+            <CardContent className="space-y-2 text-sm">
+              <div className="flex justify-between border-b pb-2">
+                <span className="text-muted-foreground">Product</span>
+                <span className="font-medium text-right">
+                  {selectedTx.productName}
+                </span>
+              </div>
+              <div className="flex justify-between border-b pb-2">
+                <span className="text-muted-foreground">Series / IP</span>
+                <span>{selectedTx.titleName}</span>
+              </div>
+              <div className="flex justify-between border-b pb-2">
+                <span className="text-muted-foreground">Customer</span>
+                <span>{selectedTx.customerName}</span>
+              </div>
+              <div className="flex justify-between border-b pb-2">
+                <span className="text-muted-foreground">Quantity × Unit</span>
+                <span>
+                  {selectedTx.quantity} × {money(selectedTx.unitPriceUsd)}
+                </span>
+              </div>
+              <div className="flex justify-between border-b pb-2">
+                <span className="text-muted-foreground">Payment</span>
+                <span>
+                  {selectedTx.paymentMethod} ({selectedTx.paymentStatus})
+                </span>
+              </div>
+              <div className="flex justify-between pt-1 font-bold">
+                <span>Total</span>
+                <span>{money(selectedTx.totalAmountUsd)}</span>
+              </div>
+            </CardContent>
+          </Card>
+        </div>
+      )}
+    </div>
+  );
+}
