@@ -141,6 +141,19 @@ async function fetchSupabaseRestAll<T>(
   return { ok: true, status: lastStatus, data: all };
 }
 
+function toUsdBase(
+  rawAmount: number | string | null | undefined,
+  currency?: string | null,
+): number {
+  const num = Number(rawAmount ?? 0);
+  if (!Number.isFinite(num) || num <= 0) return 0;
+  if (currency?.toUpperCase() === "USD") return Number(num.toFixed(2));
+  if (currency?.toUpperCase() === "PHP" || num >= 40) {
+    return Number((num / 58).toFixed(2));
+  }
+  return Number(num.toFixed(2));
+}
+
 export async function extractMerchandiseLive(
   supabaseUrl?: string | null,
   apiKey?: string | null,
@@ -175,15 +188,19 @@ export async function extractMerchandiseLive(
   }
 
   const [prodRes, varRes] = await Promise.all([
-    fetchSupabaseRest<MerchProductRow>(
+    fetchSupabaseRestAll<MerchProductRow>(
       url,
       key,
-      "products?select=id,slug,name,series,series_slug,price,category,images,tag,sizes,description,materials,department,is_active,sku,created_at,updated_at&order=id.asc&limit=200",
+      "products?select=id,slug,name,series,series_slug,price,category,images,tag,sizes,description,materials,department,is_active,sku,created_at,updated_at&order=id.asc",
+      1000,
+      3000,
     ),
-    fetchSupabaseRest<MerchVariantRow>(
+    fetchSupabaseRestAll<MerchVariantRow>(
       url,
       key,
-      "product_variants?select=id,product_id,size,stock,reserved_stock,created_at,updated_at&limit=500",
+      "product_variants?select=id,product_id,size,stock,reserved_stock,created_at,updated_at&order=id.asc",
+      1000,
+      3000,
     ),
   ]);
 
@@ -231,7 +248,7 @@ export async function extractMerchandiseLive(
       0,
     );
     if (!p.sku) nullSkuCount += 1;
-    const priceNum = Number(p.price ?? 0);
+    const priceUsd = toUsdBase(p.price, "PHP");
 
     return {
       id: `merch-${p.id}`,
@@ -244,7 +261,7 @@ export async function extractMerchandiseLive(
       category: p.category || "Apparel",
       formatOrSize:
         p.sizes && p.sizes.length > 0 ? p.sizes.join(", ") : "Standard",
-      priceUsd: Number.isFinite(priceNum) ? priceNum : 0,
+      priceUsd,
       stockQty: totalStock,
       reservedQty: totalReserved,
       reorderThreshold: 12,
@@ -274,7 +291,7 @@ export async function extractMerchandiseLive(
       stock: Number(v.stock ?? 0),
       reservedStock: Number(v.reserved_stock ?? 0),
       reorderThreshold: 6,
-      unitPriceUsd: Number(parent?.price ?? 0),
+      unitPriceUsd: toUsdBase(parent?.price, "PHP"),
       updatedAt: v.updated_at || now,
     };
   });
@@ -353,6 +370,26 @@ export async function extractMerchandiseLive(
     const items = orderItemsRes.ok && orderItemsRes.data ? orderItemsRes.data : [];
     const ordersWithItems = new Set<string>();
 
+    const mapMerchOrderStatus = (
+      status: string | null | undefined,
+    ): UnifiedTransaction["txStatus"] => {
+      const s = (status || "").toLowerCase();
+      if (s === "completed" || s === "delivered") return "completed";
+      if (s === "shipped") return "shipped";
+      if (s === "cancelled" || s === "refunded") return "cancelled";
+      return "processing";
+    };
+
+    const mapMerchPayStatus = (
+      status: string | null | undefined,
+    ): UnifiedTransaction["paymentStatus"] => {
+      const s = (status || "").toLowerCase();
+      if (s === "paid" || s === "succeeded") return "paid";
+      if (s === "refunded") return "refunded";
+      if (s === "failed") return "failed";
+      return "pending";
+    };
+
     for (const item of items) {
       const ord = orderMap.get(item.order_id);
       if (!ord) continue;
@@ -360,7 +397,7 @@ export async function extractMerchandiseLive(
       const matchedProduct = item.product_id
         ? productMap.get(item.product_id)
         : undefined;
-      const unitPrice = Number(item.unit_price ?? 0);
+      const unitUsd = toUsdBase(item.unit_price, ord.currency || "PHP");
       const qty = Number(item.quantity ?? 1);
       transactions.push({
         id: item.id,
@@ -373,13 +410,11 @@ export async function extractMerchandiseLive(
         titleName: matchedProduct?.series || "Loxada Merch",
         productName: `${item.product_name} (${item.selected_size})`,
         quantity: qty,
-        unitPriceUsd: unitPrice,
-        totalAmountUsd: Number((unitPrice * qty).toFixed(2)),
+        unitPriceUsd: unitUsd,
+        totalAmountUsd: Number((unitUsd * qty).toFixed(2)),
         paymentMethod: ord.payment_method || "card",
-        paymentStatus:
-          (ord.payment_status as UnifiedTransaction["paymentStatus"]) || "paid",
-        txStatus:
-          (ord.status as UnifiedTransaction["txStatus"]) || "completed",
+        paymentStatus: mapMerchPayStatus(ord.payment_status),
+        txStatus: mapMerchOrderStatus(ord.status),
         txDate: ord.created_at,
         source: "live_supabase",
       });
@@ -388,7 +423,7 @@ export async function extractMerchandiseLive(
     // Fallback for orders with no line items returned
     for (const ord of rawOrders) {
       if (ordersWithItems.has(ord.id)) continue;
-      const totalAmt = Number(ord.total ?? 0);
+      const totalUsd = toUsdBase(ord.total, ord.currency || "PHP");
       transactions.push({
         id: `merch-ord-${ord.id}`,
         externalTxId: ord.order_number,
@@ -400,13 +435,11 @@ export async function extractMerchandiseLive(
         titleName: "Loxada Merch",
         productName: `Order ${ord.order_number}`,
         quantity: 1,
-        unitPriceUsd: totalAmt,
-        totalAmountUsd: totalAmt,
+        unitPriceUsd: totalUsd,
+        totalAmountUsd: totalUsd,
         paymentMethod: ord.payment_method || "card",
-        paymentStatus:
-          (ord.payment_status as UnifiedTransaction["paymentStatus"]) || "paid",
-        txStatus:
-          (ord.status as UnifiedTransaction["txStatus"]) || "completed",
+        paymentStatus: mapMerchPayStatus(ord.payment_status),
+        txStatus: mapMerchOrderStatus(ord.status),
         txDate: ord.created_at,
         source: "live_supabase",
       });
@@ -446,7 +479,10 @@ export async function extractMerchandiseLive(
     if (prof.role === "admin" && uOrders.length === 0) continue;
     const email =
       uOrders[0]?.email || `${prof.id.slice(0, 8)}@merch.loxada.com`;
-    const spent = uOrders.reduce((s, o) => s + Number(o.total ?? 0), 0);
+    const spent = uOrders.reduce(
+      (s, o) => s + toUsdBase(o.total, o.currency || "PHP"),
+      0,
+    );
     seenIds.add(prof.id);
     seenEmails.add(email.toLowerCase());
     customers.push({
@@ -474,7 +510,10 @@ export async function extractMerchandiseLive(
     if (seenEmails.has(em)) continue;
     const first = emOrders[0];
     if (first?.user_id && seenIds.has(first.user_id)) continue;
-    const spent = emOrders.reduce((s, o) => s + Number(o.total ?? 0), 0);
+    const spent = emOrders.reduce(
+      (s, o) => s + toUsdBase(o.total, o.currency || "PHP"),
+      0,
+    );
     customers.push({
       id: first?.user_id || em,
       name: em.split("@")[0] || "Guest Buyer",

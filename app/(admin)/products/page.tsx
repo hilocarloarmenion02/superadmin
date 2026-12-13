@@ -14,6 +14,7 @@ export default function ProductsPage() {
   const [search, setSearch] = useState("");
   const [orgFilter, setOrgFilter] = useState("all");
   const [statusFilter, setStatusFilter] = useState("all");
+  const [visibleCount, setVisibleCount] = useState(100);
 
   const filtered = useMemo(() => {
     const q = search.toLowerCase().trim();
@@ -109,7 +110,7 @@ export default function ProductsPage() {
                 </tr>
               </thead>
               <tbody>
-                {filtered.map((p) => {
+                {filtered.slice(0, visibleCount).map((p) => {
                   const isLow =
                     p.reorderThreshold > 0 && p.stockQty <= p.reorderThreshold;
                   return (
@@ -165,6 +166,30 @@ export default function ProductsPage() {
               </tbody>
             </table>
           </div>
+          {filtered.length > visibleCount && (
+            <div className="flex items-center justify-between pt-2 text-xs text-muted-foreground">
+              <span>
+                Showing {Math.min(visibleCount, filtered.length)} of{" "}
+                {filtered.length} catalog items
+              </span>
+              <div className="flex gap-2">
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={() => setVisibleCount((v) => v + 100)}
+                >
+                  Show 100 more
+                </Button>
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  onClick={() => setVisibleCount(filtered.length)}
+                >
+                  Show all
+                </Button>
+              </div>
+            </div>
+          )}
         </CardContent>
       </Card>
     </div>
