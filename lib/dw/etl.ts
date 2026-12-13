@@ -1,20 +1,14 @@
+import { extractAnimeLive } from "@/lib/connectors/anime";
+import { extractMangaLive } from "@/lib/connectors/manga";
 import { extractMerchandiseLive } from "@/lib/connectors/merchandise";
-import {
-  buildMerchFallbackTransactions,
-  SANDBOX_ANIME_PRODUCTS,
-  SANDBOX_CUSTOMERS,
-  SANDBOX_MANGA_PRODUCTS,
-  SANDBOX_MANGA_TRANSACTIONS,
-  SANDBOX_NON_MERCH_VARIANTS,
-  SANDBOX_SUBSCRIPTION_FACTS,
-  SANDBOX_WATCH_FACTS,
-} from "@/lib/connectors/sandbox";
 import { decryptSecret } from "@/lib/crypto";
 import { createClient } from "@/lib/supabase/server";
 import {
+  EngagementFactRecord,
   EtlQualityLog,
   EtlRunRecord,
   OrganizationRecord,
+  SubscriptionFactRecord,
   UnifiedCustomer,
   UnifiedProduct,
   UnifiedTransaction,
@@ -27,6 +21,37 @@ export interface EtlExecutionBundle {
   variants: UnifiedVariant[];
   transactions: UnifiedTransaction[];
   customers: UnifiedCustomer[];
+  engagementFacts: EngagementFactRecord[];
+  subscriptionFacts: SubscriptionFactRecord[];
+}
+
+async function resolveConnectorCredentials(
+  org: OrganizationRecord | undefined,
+  defaultUrl: string | undefined,
+  defaultKey: string | undefined,
+  persistToDatabase: boolean,
+): Promise<{ url: string | undefined; key: string | undefined }> {
+  let url = org?.connector.supabaseUrl || defaultUrl;
+  let key = defaultKey;
+
+  if (persistToDatabase && org?.connector.hasKey) {
+    try {
+      const supabase = await createClient();
+      const { data: connRow } = await supabase
+        .from("org_connectors")
+        .select("supabase_url, encrypted_api_key")
+        .eq("organization_id", org.id)
+        .maybeSingle();
+      if (connRow?.supabase_url) url = connRow.supabase_url;
+      if (connRow?.encrypted_api_key) {
+        key = decryptSecret(connRow.encrypted_api_key);
+      }
+    } catch {
+      // Fall back to env vars cleanly
+    }
+  }
+
+  return { url, key };
 }
 
 export async function runLoxadaEtlPipeline(
@@ -37,60 +62,78 @@ export async function runLoxadaEtlPipeline(
   const startedAt = new Date().toISOString();
   const qualityLogs: EtlQualityLog[] = [];
 
-  // 1. EXTRACT: Merchandise live Supabase + Anime & Manga connectors
+  // 1. EXTRACT: All 3 Live Department Supabase Connectors in parallel
+  const mangaOrg = organizations.find((o) => o.slug === "manga");
+  const animeOrg = organizations.find((o) => o.slug === "anime");
   const merchOrg = organizations.find((o) => o.slug === "merchandise");
-  let merchUrl = merchOrg?.connector.supabaseUrl || process.env.MERCH_SUPABASE_URL;
-  let merchKey = process.env.MERCH_SUPABASE_KEY;
 
-  if (persistToDatabase && merchOrg?.connector.hasKey) {
-    try {
-      const supabase = await createClient();
-      const { data: connRow } = await supabase
-        .from("org_connectors")
-        .select("supabase_url, encrypted_api_key")
-        .eq("organization_id", merchOrg.id)
-        .maybeSingle();
-      if (connRow?.supabase_url) merchUrl = connRow.supabase_url;
-      if (connRow?.encrypted_api_key) {
-        merchKey = decryptSecret(connRow.encrypted_api_key);
-      }
-    } catch {
-      // Fall back to env vars cleanly
-    }
-  }
+  const [mangaCreds, animeCreds, merchCreds] = await Promise.all([
+    resolveConnectorCredentials(
+      mangaOrg,
+      process.env.MANGA_SUPABASE_URL,
+      process.env.MANGA_SUPABASE_KEY,
+      persistToDatabase,
+    ),
+    resolveConnectorCredentials(
+      animeOrg,
+      process.env.ANIME_SUPABASE_URL,
+      process.env.ANIME_SUPABASE_KEY,
+      persistToDatabase,
+    ),
+    resolveConnectorCredentials(
+      merchOrg,
+      process.env.MERCH_SUPABASE_URL,
+      process.env.MERCH_SUPABASE_KEY,
+      persistToDatabase,
+    ),
+  ]);
 
-  const merchResult = await extractMerchandiseLive(merchUrl, merchKey);
-  qualityLogs.push(...merchResult.qualityLogs);
+  const [mangaResult, animeResult, merchResult] = await Promise.all([
+    extractMangaLive(mangaCreds.url, mangaCreds.key),
+    extractAnimeLive(animeCreds.url, animeCreds.key),
+    extractMerchandiseLive(merchCreds.url, merchCreds.key),
+  ]);
+
+  qualityLogs.push(
+    ...mangaResult.qualityLogs,
+    ...animeResult.qualityLogs,
+    ...merchResult.qualityLogs,
+  );
 
   const merchProducts = merchResult.products;
-  const merchVariants = merchResult.variants;
-  const merchTransactions =
-    merchResult.transactions.length > 0
-      ? merchResult.transactions
-      : buildMerchFallbackTransactions(merchProducts);
+  const merchTransactions = merchResult.transactions;
 
   const allProductsRaw: UnifiedProduct[] = [
-    ...SANDBOX_MANGA_PRODUCTS,
-    ...SANDBOX_ANIME_PRODUCTS,
+    ...mangaResult.products,
+    ...animeResult.products,
     ...merchProducts,
   ];
 
   const allVariants: UnifiedVariant[] = [
-    ...SANDBOX_NON_MERCH_VARIANTS,
-    ...merchVariants,
+    ...mangaResult.variants,
+    ...merchResult.variants,
   ];
 
   const allTransactionsRaw: UnifiedTransaction[] = [
-    ...SANDBOX_MANGA_TRANSACTIONS,
+    ...mangaResult.transactions,
+    ...animeResult.transactions,
     ...merchTransactions,
   ];
 
-  const allCustomers: UnifiedCustomer[] =
-    merchResult.customers.length > 0
-      ? [...SANDBOX_CUSTOMERS, ...merchResult.customers]
-      : SANDBOX_CUSTOMERS;
+  const allCustomers: UnifiedCustomer[] = [
+    ...mangaResult.customers,
+    ...merchResult.customers,
+  ];
 
-  // 2. CLEANSE & VALIDATE (Topic 4: Data Quality Rules)
+  const engagementFacts: EngagementFactRecord[] = [
+    ...mangaResult.engagementFacts,
+    ...animeResult.engagementFacts,
+  ];
+
+  const subscriptionFacts: SubscriptionFactRecord[] =
+    animeResult.subscriptionFacts;
+
+  // 2. CLEANSE & VALIDATE (Topic 4: Deduplication + Bounds Guards)
   let cleansedCount = 0;
   const seenProductKeys = new Set<string>();
   const products: UnifiedProduct[] = [];
@@ -127,53 +170,26 @@ export async function runLoxadaEtlPipeline(
     };
   });
 
-  qualityLogs.push({
-    id: `dq-manga-sandbox`,
-    organizationSlug: "manga",
-    severity: "info",
-    ruleName: "ADAPTER_STAGING_SYNC",
-    affectedTable: "stg_products, stg_transactions",
-    recordsAffected:
-      SANDBOX_MANGA_PRODUCTS.length + SANDBOX_MANGA_TRANSACTIONS.length,
-    message:
-      "Manga & Light Novel adapter active in Sandbox mode (ready for teammate Supabase credentials).",
-    createdAt: new Date().toISOString(),
-  });
-
-  qualityLogs.push({
-    id: `dq-anime-sandbox`,
-    organizationSlug: "anime",
-    severity: "info",
-    ruleName: "STREAMING_MART_SYNC",
-    affectedTable: "fact_views, fact_subs",
-    recordsAffected:
-      SANDBOX_WATCH_FACTS.length + SANDBOX_SUBSCRIPTION_FACTS.length,
-    message:
-      "Anime Streaming adapter synced watch completion & subscription metrics (ready for teammate Supabase credentials).",
-    createdAt: new Date().toISOString(),
-  });
-
   const sourceTotalUsd = Number(
     transactions.reduce((s, t) => s + t.totalAmountUsd, 0).toFixed(2),
   );
 
-  // 3. LOAD into Central DW (when migrated & requested)
   let recordsLoaded =
-    products.length +
     transactions.length +
-    SANDBOX_WATCH_FACTS.length +
-    SANDBOX_SUBSCRIPTION_FACTS.length;
+    engagementFacts.length +
+    subscriptionFacts.length +
+    products.length;
 
   const hasWarnings = qualityLogs.some((l) => l.severity === "warning");
   const hasErrors = qualityLogs.some((l) => l.severity === "error");
   const qualityScore = hasErrors ? 82.5 : hasWarnings ? 94.0 : 100.0;
 
+  // 3. LOAD into Central DW (7 Dimensions + 4 Galaxy Facts)
   if (persistToDatabase) {
     try {
       const supabase = await createClient();
       const { data: userData } = await supabase.auth.getUser();
 
-      // Upsert staging products
       if (products.length > 0) {
         await supabase.from("stg_products").upsert(
           products.map((p) => ({
@@ -196,7 +212,6 @@ export async function runLoxadaEtlPipeline(
         );
       }
 
-      // Upsert staging transactions
       if (transactions.length > 0) {
         await supabase.from("stg_transactions").upsert(
           transactions.map((tx) => ({
@@ -222,7 +237,6 @@ export async function runLoxadaEtlPipeline(
         );
       }
 
-      // Load Conformed Dimensions: dim_organization, dim_title, dim_arc, dim_character, dim_user, dim_time, dim_product (SCD Type 2)
       const slugify = (val: string) =>
         val
           .toLowerCase()
@@ -242,12 +256,35 @@ export async function runLoxadaEtlPipeline(
         { onConflict: "org_slug" },
       );
 
-      // 3b. dim_title (Snowflake parent)
+      // 3b. dim_category
+      const uniqueCats = new Map<string, string>();
+      for (const p of products) {
+        const cat = p.category.trim() || "General";
+        const domain =
+          p.orgSlug === "manga"
+            ? "manga_category"
+            : p.orgSlug === "anime"
+              ? "anime_genre"
+              : "merch_category";
+        if (!uniqueCats.has(cat)) uniqueCats.set(cat, domain);
+      }
+      if (uniqueCats.size > 0) {
+        await supabase.from("dim_category").upsert(
+          Array.from(uniqueCats.entries()).map(([catName, domain]) => ({
+            category_slug: slugify(catName),
+            category_name: catName,
+            source_domain: domain,
+          })),
+          { onConflict: "category_slug" },
+        );
+      }
+
+      // 3c. dim_title
       const uniqueTitles = Array.from(
         new Set([
           ...products.map((p) => p.seriesTitle),
           ...transactions.map((t) => t.titleName),
-          ...SANDBOX_WATCH_FACTS.map((w) => w.titleName),
+          ...engagementFacts.map((e) => e.titleName),
         ]),
       ).filter(Boolean);
 
@@ -263,7 +300,7 @@ export async function runLoxadaEtlPipeline(
         );
       }
 
-      // 3c. dim_user
+      // 3d. dim_user
       if (allCustomers.length > 0) {
         await supabase.from("dim_user").upsert(
           allCustomers.map((cust) => ({
@@ -279,13 +316,13 @@ export async function runLoxadaEtlPipeline(
         );
       }
 
-      // 3d. dim_time (for transactions, watch events, subscriptions, and today)
+      // 3e. dim_time
       const uniqueDates = Array.from(
         new Set([
           new Date().toISOString().slice(0, 10),
           ...transactions.map((t) => t.txDate.slice(0, 10)),
-          ...SANDBOX_WATCH_FACTS.map((w) => w.watchedAt.slice(0, 10)),
-          ...SANDBOX_SUBSCRIPTION_FACTS.map((s) => s.startedAt.slice(0, 10)),
+          ...engagementFacts.map((e) => e.recordedAt.slice(0, 10)),
+          ...subscriptionFacts.map((s) => s.startedAt.slice(0, 10)),
         ]),
       );
 
@@ -322,18 +359,31 @@ export async function runLoxadaEtlPipeline(
         .filter((r): r is NonNullable<typeof r> => r !== null);
 
       if (timeRows.length > 0) {
-        await supabase.from("dim_time").upsert(timeRows, { onConflict: "time_id" });
+        await supabase
+          .from("dim_time")
+          .upsert(timeRows, { onConflict: "time_id" });
       }
 
-      // Resolve Surrogate Keys for Snowflake Children, SCD Type 2 Products, and Galaxy Facts
-      const [orgDimRes, titleDimRes, userDimRes] = await Promise.all([
-        supabase.from("dim_organization").select("org_key, org_slug"),
-        supabase.from("dim_title").select("title_key, title_slug, title_name"),
-        supabase.from("dim_user").select("user_key, external_user_id"),
-      ]);
+      // Resolve Surrogate Keys
+      const [orgDimRes, catDimRes, titleDimRes, userDimRes, currentProdRes] =
+        await Promise.all([
+          supabase.from("dim_organization").select("org_key, org_slug"),
+          supabase.from("dim_category").select("category_key, category_slug"),
+          supabase.from("dim_title").select("title_key, title_slug"),
+          supabase.from("dim_user").select("user_key, external_user_id"),
+          supabase
+            .from("dim_product")
+            .select(
+              "product_key, natural_product_id, org_key, product_name, category, unit_price",
+            )
+            .eq("is_current", true),
+        ]);
 
       const orgKeyBySlug = new Map(
         (orgDimRes.data ?? []).map((r) => [r.org_slug, r.org_key]),
+      );
+      const catKeyBySlug = new Map(
+        (catDimRes.data ?? []).map((r) => [r.category_slug, r.category_key]),
       );
       const titleKeyBySlug = new Map(
         (titleDimRes.data ?? []).map((r) => [r.title_slug, r.title_key]),
@@ -343,74 +393,22 @@ export async function runLoxadaEtlPipeline(
       );
       const fallbackUserKey = (userDimRes.data ?? [])[0]?.user_key;
 
-      // 3e. Snowflake Children: dim_arc & dim_character -> dim_title
-      const arcSeedMap = new Map<
-        string,
-        { titleKey: number; arcName: string; arcNumber: number }
-      >();
-      const charSeedMap = new Map<
-        string,
-        { titleKey: number; characterName: string }
-      >();
-
-      for (const w of SANDBOX_WATCH_FACTS) {
-        const tKey =
-          titleKeyBySlug.get(slugify(w.titleName)) ??
-          titleKeyBySlug.values().next().value;
-        if (!tKey) continue;
-        arcSeedMap.set(slugify(`${w.titleName}-${w.arcName}`), {
-          titleKey: tKey,
-          arcName: w.arcName,
-          arcNumber: w.episodeNumber,
-        });
-        charSeedMap.set(slugify(`${w.titleName}-${w.characterName}`), {
-          titleKey: tKey,
-          characterName: w.characterName,
-        });
-      }
-
-      if (arcSeedMap.size > 0) {
-        await supabase.from("dim_arc").upsert(
-          Array.from(arcSeedMap.entries()).map(([arcSlug, v]) => ({
-            title_key: v.titleKey,
-            arc_slug: arcSlug,
-            arc_name: v.arcName,
-            arc_number: v.arcNumber,
+      // 3f. dim_supplier
+      const mangaOrgKey = orgKeyBySlug.get("manga");
+      if (mangaOrgKey && mangaResult.suppliers.length > 0) {
+        await supabase.from("dim_supplier").upsert(
+          mangaResult.suppliers.map((s) => ({
+            external_supplier_id: `manga:${s.externalId}`,
+            org_key: mangaOrgKey,
+            supplier_name: s.name,
+            contact_email: s.email ?? null,
+            status: s.status,
           })),
-          { onConflict: "arc_slug" },
+          { onConflict: "external_supplier_id" },
         );
       }
 
-      if (charSeedMap.size > 0) {
-        await supabase.from("dim_character").upsert(
-          Array.from(charSeedMap.entries()).map(([charSlug, v]) => ({
-            title_key: v.titleKey,
-            character_slug: charSlug,
-            character_name: v.characterName,
-            character_type: "Main Cast",
-            status: "active",
-          })),
-          { onConflict: "character_slug" },
-        );
-      }
-
-      const [arcDimRes, charDimRes, currentProdRes] = await Promise.all([
-        supabase.from("dim_arc").select("arc_key, arc_slug"),
-        supabase.from("dim_character").select("character_key, character_slug"),
-        supabase
-          .from("dim_product")
-          .select("product_key, natural_product_id, org_key, product_name, category, unit_price")
-          .eq("is_current", true),
-      ]);
-
-      const arcKeyBySlug = new Map(
-        (arcDimRes.data ?? []).map((r) => [r.arc_slug, r.arc_key]),
-      );
-      const charKeyBySlug = new Map(
-        (charDimRes.data ?? []).map((r) => [r.character_slug, r.character_key]),
-      );
-
-      // 3f. dim_product with SCD Type 2 versioning
+      // 3g. dim_product (Snowflake child of dim_title & dim_category + SCD Type 2)
       const currentProdMap = new Map(
         (currentProdRes.data ?? []).map((r) => [
           `${r.org_key}:${r.natural_product_id}`,
@@ -422,6 +420,7 @@ export async function runLoxadaEtlPipeline(
         const oKey = orgKeyBySlug.get(p.orgSlug);
         if (!oKey) continue;
         const tKey = titleKeyBySlug.get(slugify(p.seriesTitle)) ?? null;
+        const cKey = catKeyBySlug.get(slugify(p.category)) ?? null;
         const existing = currentProdMap.get(`${oKey}:${p.externalId}`);
 
         if (!existing) {
@@ -429,6 +428,7 @@ export async function runLoxadaEtlPipeline(
             natural_product_id: p.externalId,
             org_key: oKey,
             title_key: tKey,
+            category_key: cKey,
             product_name: p.name,
             category: p.category,
             series_name: p.seriesTitle,
@@ -450,6 +450,7 @@ export async function runLoxadaEtlPipeline(
             natural_product_id: p.externalId,
             org_key: oKey,
             title_key: tKey,
+            category_key: cKey,
             product_name: p.name,
             category: p.category,
             series_name: p.seriesTitle,
@@ -475,7 +476,7 @@ export async function runLoxadaEtlPipeline(
         (activeProds ?? []).map((r) => [r.product_name, r.product_key]),
       );
 
-      // 3g. Galaxy Fact 1: fact_sales
+      // 3h. fact_sales
       const factSalesRows = transactions
         .map((tx) => {
           const oKey = orgKeyBySlug.get(tx.orgSlug);
@@ -505,40 +506,16 @@ export async function runLoxadaEtlPipeline(
           .upsert(factSalesRows, { onConflict: "source_tx_key" });
       }
 
-      // 3h. Galaxy Fact 2: fact_views
+      // 3i. fact_subs (Anime only)
       const animeOrgKey = orgKeyBySlug.get("anime");
-      if (animeOrgKey && fallbackUserKey) {
-        const factViewRows = SANDBOX_WATCH_FACTS.map((w) => ({
-          source_view_key: w.id,
-          org_key: animeOrgKey,
-          user_key: userKeyByExt.get(w.userId) ?? fallbackUserKey,
-          title_key:
-            titleKeyBySlug.get(slugify(w.titleName)) ??
-            Array.from(titleKeyBySlug.values())[0],
-          arc_key: arcKeyBySlug.get(slugify(`${w.titleName}-${w.arcName}`)) ?? null,
-          character_key:
-            charKeyBySlug.get(slugify(`${w.titleName}-${w.characterName}`)) ??
-            null,
-          time_id: Number(w.watchedAt.slice(0, 10).replace(/-/g, "")),
-          episode_number: w.episodeNumber,
-          view_count: w.viewCount,
-          watch_duration_mins: w.watchDurationMins,
-          completion_pct: w.completionPct,
-          loaded_at: startedAt,
-        }));
-        await supabase
-          .from("fact_views")
-          .upsert(factViewRows, { onConflict: "source_view_key" });
-      }
-
-      // 3i. Galaxy Fact 3: fact_subs
-      if (fallbackUserKey) {
-        const factSubRows = SANDBOX_SUBSCRIPTION_FACTS.map((s) => ({
+      if (animeOrgKey && fallbackUserKey && subscriptionFacts.length > 0) {
+        const factSubRows = subscriptionFacts.map((s) => ({
           source_sub_key: s.id,
-          org_key: orgKeyBySlug.get(s.orgSlug) ?? animeOrgKey ?? 1,
+          org_key: animeOrgKey,
           user_key: userKeyByExt.get(s.userId) ?? fallbackUserKey,
           time_id: Number(s.startedAt.slice(0, 10).replace(/-/g, "")),
           subscription_type: s.subscriptionType,
+          subscription_status: "active",
           subscription_count: s.subscriptionCount,
           active_count: s.activeCount,
           mrr_amount: s.mrrUsd,
@@ -549,10 +526,10 @@ export async function runLoxadaEtlPipeline(
           .upsert(factSubRows, { onConflict: "source_sub_key" });
       }
 
-      // 3j. Galaxy Fact 4: fact_inventory_snapshot (Daily snapshot)
-      const todayStr = new Date().toISOString().slice(0, 10);
-      const todayTimeId = Number(todayStr.replace(/-/g, ""));
+      // 3j. fact_inventory_snapshot (Manga + Merch physical/print stock)
+      const todayTimeId = Number(startedAt.slice(0, 10).replace(/-/g, ""));
       const invSnapshotRows = products
+        .filter((p) => p.orgSlug === "manga" || p.orgSlug === "merchandise")
         .map((p) => {
           const oKey = orgKeyBySlug.get(p.orgSlug);
           if (!oKey) return null;
@@ -566,7 +543,8 @@ export async function runLoxadaEtlPipeline(
             stock_on_hand: p.stockQty,
             reserved_stock: p.reservedQty,
             reorder_threshold: p.reorderThreshold,
-            stockout_flag: p.stockQty <= p.reorderThreshold && p.reorderThreshold > 0,
+            stockout_flag:
+              p.stockQty <= p.reorderThreshold && p.reorderThreshold > 0,
             inventory_value: Number((p.stockQty * p.priceUsd).toFixed(2)),
             loaded_at: startedAt,
           };
@@ -579,13 +557,40 @@ export async function runLoxadaEtlPipeline(
           .upsert(invSnapshotRows, { onConflict: "snapshot_key" });
       }
 
+      // 3k. fact_engagement (Manga series_views/reviews + Anime favorites/episodes/rating)
+      const factEngRows = engagementFacts
+        .map((e) => {
+          const oKey = orgKeyBySlug.get(e.orgSlug);
+          const tKey =
+            titleKeyBySlug.get(slugify(e.titleName)) ??
+            Array.from(titleKeyBySlug.values())[0];
+          if (!oKey || !tKey) return null;
+          return {
+            source_engagement_key: e.id,
+            org_key: oKey,
+            title_key: tKey,
+            time_id: Number(e.recordedAt.slice(0, 10).replace(/-/g, "")),
+            views_count: e.viewsCount,
+            follows_or_favorites: e.followsOrFavorites,
+            episode_or_chapter_count: e.episodeOrChapterCount,
+            rating: e.rating,
+            loaded_at: startedAt,
+          };
+        })
+        .filter((r): r is NonNullable<typeof r> => r !== null);
+
+      if (factEngRows.length > 0) {
+        await supabase
+          .from("fact_engagement")
+          .upsert(factEngRows, { onConflict: "source_engagement_key" });
+      }
+
       recordsLoaded =
         factSalesRows.length +
-        SANDBOX_WATCH_FACTS.length +
-        SANDBOX_SUBSCRIPTION_FACTS.length +
-        invSnapshotRows.length;
+        subscriptionFacts.length +
+        invSnapshotRows.length +
+        factEngRows.length;
 
-      // Record ETL Run + Data Quality Logs
       const finishedAt = new Date().toISOString();
       const { data: runInsert } = await supabase
         .from("etl_runs")
@@ -627,15 +632,21 @@ export async function runLoxadaEtlPipeline(
         );
       }
 
-      if (merchOrg) {
-        await supabase
-          .from("org_connectors")
-          .update({
-            last_sync_status: merchResult.connected ? "synced" : "warning",
-            last_synced_at: finishedAt,
-            last_error: merchResult.error ?? null,
-          })
-          .eq("organization_id", merchOrg.id);
+      for (const [org, ok, err] of [
+        [mangaOrg, mangaResult.connected, mangaResult.error],
+        [animeOrg, animeResult.connected, animeResult.error],
+        [merchOrg, merchResult.connected, merchResult.error],
+      ] as const) {
+        if (org) {
+          await supabase
+            .from("org_connectors")
+            .update({
+              last_sync_status: ok ? "synced" : "warning",
+              last_synced_at: finishedAt,
+              last_error: err ?? null,
+            })
+            .eq("organization_id", org.id);
+        }
       }
     } catch {
       // Non-fatal if DB schema hasn't been migrated yet
@@ -672,5 +683,7 @@ export async function runLoxadaEtlPipeline(
     variants: allVariants,
     transactions,
     customers: allCustomers,
+    engagementFacts,
+    subscriptionFacts,
   };
 }

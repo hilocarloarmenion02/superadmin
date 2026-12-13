@@ -1,8 +1,3 @@
-import {
-  DEFAULT_PRESCRIPTIVE_DECISIONS,
-  SANDBOX_SUBSCRIPTION_FACTS,
-  SANDBOX_WATCH_FACTS,
-} from "@/lib/connectors/sandbox";
 import { maskSecret } from "@/lib/crypto";
 import { runLoxadaEtlPipeline } from "@/lib/dw/etl";
 import {
@@ -40,17 +35,27 @@ const DEFAULT_ORGS: OrganizationRecord[] = [
     businessType: "Source Content (Digital & Print)",
     pipelineStage: 1,
     description:
-      "Publishes original manga chapters, print/digital light novel volumes, subscriptions, and pre-orders.",
+      "Publishes manga & light novel products, print/digital editions, chapters, novel chapters, and reader reviews.",
     accentColor: "#d97706",
     status: "active",
     connector: {
-      adapterType: "sandbox",
-      supabaseUrl: null,
-      keyHint: "Sandbox Mode",
-      hasKey: false,
+      adapterType: "manga_supabase",
+      supabaseUrl: process.env.MANGA_SUPABASE_URL || null,
+      keyHint: maskSecret(process.env.MANGA_SUPABASE_KEY),
+      hasKey: Boolean(process.env.MANGA_SUPABASE_KEY),
       writeEnabled: false,
-      fieldMapping: {},
-      lastSyncStatus: "sandbox_ready",
+      fieldMapping: {
+        products_table: "products",
+        variants_table: "product_variants",
+        series_table: "manga_series",
+        chapters_table: "chapters",
+        novel_chapters_table: "novel_chapters",
+        orders_table: "orders",
+        order_items_table: "order_items",
+      },
+      lastSyncStatus: process.env.MANGA_SUPABASE_KEY
+        ? "live_connected"
+        : "not_configured",
       lastSyncedAt: new Date().toISOString(),
       lastError: null,
     },
@@ -63,17 +68,27 @@ const DEFAULT_ORGS: OrganizationRecord[] = [
     businessType: "Streaming Adaptation",
     pipelineStage: 2,
     description:
-      "Licenses and streams episodic anime adaptations derived from top-performing Manga & Light Novel titles.",
+      "Streams episodic anime titles with genres, ratings, subscriptions, payment requests, and favorites.",
     accentColor: "#6366f1",
     status: "active",
     connector: {
-      adapterType: "sandbox",
-      supabaseUrl: null,
-      keyHint: "Sandbox Mode",
-      hasKey: false,
+      adapterType: "anime_supabase",
+      supabaseUrl: process.env.ANIME_SUPABASE_URL || null,
+      keyHint: maskSecret(process.env.ANIME_SUPABASE_KEY),
+      hasKey: Boolean(process.env.ANIME_SUPABASE_KEY),
       writeEnabled: false,
-      fieldMapping: {},
-      lastSyncStatus: "sandbox_ready",
+      fieldMapping: {
+        anime_table: "anime",
+        episodes_table: "episodes",
+        genres_table: "genres",
+        anime_genres_table: "anime_genres",
+        subscriptions_table: "subscriptions",
+        payment_requests_table: "payment_requests",
+        favorites_table: "favorites",
+      },
+      lastSyncStatus: process.env.ANIME_SUPABASE_KEY
+        ? "live_connected"
+        : "not_configured",
       lastSyncedAt: new Date().toISOString(),
       lastError: null,
     },
@@ -86,7 +101,7 @@ const DEFAULT_ORGS: OrganizationRecord[] = [
     businessType: "Physical Goods & Apparel E-Commerce",
     pipelineStage: 3,
     description:
-      "Designs and fulfills anime-inspired apparel, hoodies, jackets, and collectibles via variants and inventory control.",
+      "Designs and fulfills anime-inspired apparel and collectibles via size variants, suppliers, and inventory control.",
     accentColor: "#10b981",
     status: "active",
     connector: {
@@ -102,7 +117,9 @@ const DEFAULT_ORGS: OrganizationRecord[] = [
         order_items_table: "order_items",
         profiles_table: "profiles",
       },
-      lastSyncStatus: "live_connected",
+      lastSyncStatus: process.env.MERCH_SUPABASE_KEY
+        ? "live_connected"
+        : "not_configured",
       lastSyncedAt: new Date().toISOString(),
       lastError: null,
     },
@@ -119,7 +136,7 @@ export async function getWorkspaceSnapshot(): Promise<LoxadaWorkspaceSnapshot> {
   let organizations: OrganizationRecord[] = DEFAULT_ORGS;
   let auditLogs: AuditLogRecord[] = [];
   let staffUsers: StaffUserRecord[] = [];
-  let decisions: PrescriptiveDecision[] = DEFAULT_PRESCRIPTIVE_DECISIONS;
+  let decisions: PrescriptiveDecision[] = [];
   let currentUser: LoxadaWorkspaceSnapshot["currentUser"] = authUser
     ? {
         id: authUser.id,
@@ -148,8 +165,22 @@ export async function getWorkspaceSnapshot(): Promise<LoxadaWorkspaceSnapshot> {
             ? row.org_connectors[0]
             : row.org_connectors;
           const isMerch = row.slug === "merchandise";
-          const envKey = isMerch ? process.env.MERCH_SUPABASE_KEY : undefined;
-          const envUrl = isMerch ? process.env.MERCH_SUPABASE_URL : undefined;
+          const isAnime = row.slug === "anime";
+          const isManga = row.slug === "manga";
+          const envKey = isMerch
+            ? process.env.MERCH_SUPABASE_KEY
+            : isAnime
+              ? process.env.ANIME_SUPABASE_KEY
+              : isManga
+                ? process.env.MANGA_SUPABASE_KEY
+                : undefined;
+          const envUrl = isMerch
+            ? process.env.MERCH_SUPABASE_URL
+            : isAnime
+              ? process.env.ANIME_SUPABASE_URL
+              : isManga
+                ? process.env.MANGA_SUPABASE_URL
+                : undefined;
 
           return {
             id: row.id,
@@ -162,11 +193,21 @@ export async function getWorkspaceSnapshot(): Promise<LoxadaWorkspaceSnapshot> {
             accentColor: row.accent_color,
             status: row.status as "active" | "inactive",
             connector: {
-              adapterType: connRaw?.adapter_type || (isMerch ? "merch_supabase" : "sandbox"),
+              adapterType:
+                (connRaw?.adapter_type && connRaw.adapter_type !== "sandbox"
+                  ? connRaw.adapter_type
+                  : null) ||
+                (isMerch
+                  ? "merch_supabase"
+                  : isAnime
+                    ? "anime_supabase"
+                    : isManga
+                      ? "manga_supabase"
+                      : "custom_supabase"),
               supabaseUrl: connRaw?.supabase_url || envUrl || null,
               keyHint:
                 connRaw?.key_hint ||
-                (envKey ? maskSecret(envKey) : "Sandbox Mode"),
+                (envKey ? maskSecret(envKey) : "Not Configured"),
               hasKey: Boolean(connRaw?.encrypted_api_key || envKey),
               writeEnabled: Boolean(connRaw?.write_enabled),
               fieldMapping:
@@ -256,26 +297,25 @@ export async function getWorkspaceSnapshot(): Promise<LoxadaWorkspaceSnapshot> {
       }
 
       if (decRes.data && decRes.data.length > 0) {
-        const dbMap = new Map(decRes.data.map((d) => [d.id, d]));
-        decisions = DEFAULT_PRESCRIPTIVE_DECISIONS.map((def) => {
-          const override = dbMap.get(def.id);
-          if (!override) return def;
-          return {
-            ...def,
-            status: override.status,
-            decidedAt: override.decided_at,
-          };
-        });
+        decisions = decRes.data.map((d) => ({
+          id: d.id,
+          title: d.title,
+          category: d.category,
+          targetOrgSlug: d.target_org_slug,
+          supportingMetrics:
+            (d.supporting_metrics as Record<string, string | number>) || {},
+          recommendationText: d.recommendation_text,
+          status: d.status,
+          decidedAt: d.decided_at ?? undefined,
+        }));
       }
     }
   } catch {
     schemaMigrated = false;
   }
 
-  // Run live + adapter extraction to build the current reconciled warehouse view
   const etlBundle = await runLoxadaEtlPipeline(organizations, "manual", false);
 
-  // Merge any locally added/edited products from stg_products when migrated
   let mergedProducts = etlBundle.products;
   if (schemaMigrated) {
     try {
@@ -309,7 +349,7 @@ export async function getWorkspaceSnapshot(): Promise<LoxadaWorkspaceSnapshot> {
                 reservedQty: Number(row.reserved_qty ?? 0),
                 reorderThreshold: 12,
                 isActive: Boolean(row.is_active),
-                source: "sandbox",
+                source: "staging",
                 updatedAt: row.extracted_at,
               },
               ...mergedProducts,
@@ -333,37 +373,9 @@ export async function getWorkspaceSnapshot(): Promise<LoxadaWorkspaceSnapshot> {
         status: "active",
         createdAt: new Date().toISOString(),
       },
-      {
-        id: "staff-manga-admin",
-        email: "manga.lead@loxada.com",
-        fullName: "Manga & LN Lead",
-        role: "org_admin",
-        assignedOrgSlug: "manga",
-        status: "active",
-        createdAt: "2026-11-01T00:00:00Z",
-      },
-      {
-        id: "staff-anime-admin",
-        email: "anime.lead@loxada.com",
-        fullName: "Anime Streaming Lead",
-        role: "org_admin",
-        assignedOrgSlug: "anime",
-        status: "active",
-        createdAt: "2026-11-01T00:00:00Z",
-      },
-      {
-        id: "staff-merch-admin",
-        email: "merch.lead@loxada.com",
-        fullName: "LOXADA ACM Lead",
-        role: "org_admin",
-        assignedOrgSlug: "merchandise",
-        status: "active",
-        createdAt: "2026-11-01T00:00:00Z",
-      },
     ];
   }
 
-  // Pull historical ETL runs if migrated
   let etlRuns = [etlBundle.run];
   if (schemaMigrated) {
     try {
@@ -373,7 +385,7 @@ export async function getWorkspaceSnapshot(): Promise<LoxadaWorkspaceSnapshot> {
         .order("started_at", { ascending: false })
         .limit(10);
       if (runRows && runRows.length > 0) {
-        const dbRuns = runRows.map((r) => ({
+        etlRuns = runRows.map((r) => ({
           id: r.id,
           triggerMode: r.trigger_mode,
           status: r.status,
@@ -399,7 +411,6 @@ export async function getWorkspaceSnapshot(): Promise<LoxadaWorkspaceSnapshot> {
             (r.summary as LoxadaWorkspaceSnapshot["etlRuns"][0]["reconciliation"]) ||
             etlBundle.run.reconciliation,
         }));
-        etlRuns = dbRuns;
       }
     } catch {
       // keep live run
@@ -408,7 +419,7 @@ export async function getWorkspaceSnapshot(): Promise<LoxadaWorkspaceSnapshot> {
 
   const forecast = computeSalesForecast(
     etlBundle.transactions,
-    SANDBOX_SUBSCRIPTION_FACTS,
+    etlBundle.subscriptionFacts,
   );
   const associationRules = computeAssociationRules(etlBundle.transactions);
 
@@ -416,14 +427,14 @@ export async function getWorkspaceSnapshot(): Promise<LoxadaWorkspaceSnapshot> {
     "dim_organization",
     "dim_time",
     "dim_user",
+    "dim_category",
     "dim_title",
-    "dim_arc",
-    "dim_character",
     "dim_product",
+    "dim_supplier",
     "fact_sales",
-    "fact_views",
     "fact_subs",
     "fact_inventory_snapshot",
+    "fact_engagement",
   ] as const;
 
   const tableCounts: Record<string, number> = {
@@ -432,14 +443,16 @@ export async function getWorkspaceSnapshot(): Promise<LoxadaWorkspaceSnapshot> {
       etlBundle.transactions.map((t) => t.txDate.slice(0, 10)),
     ).size,
     dim_user: etlBundle.customers.length,
+    dim_category: new Set(mergedProducts.map((p) => p.category)).size,
     dim_title: new Set(mergedProducts.map((p) => p.seriesTitle)).size,
-    dim_arc: new Set(SANDBOX_WATCH_FACTS.map((w) => w.arcName)).size,
-    dim_character: new Set(SANDBOX_WATCH_FACTS.map((w) => w.characterName)).size,
     dim_product: mergedProducts.length,
+    dim_supplier: 0,
     fact_sales: etlBundle.transactions.length,
-    fact_views: SANDBOX_WATCH_FACTS.length,
-    fact_subs: SANDBOX_SUBSCRIPTION_FACTS.length,
-    fact_inventory_snapshot: mergedProducts.length,
+    fact_subs: etlBundle.subscriptionFacts.length,
+    fact_inventory_snapshot: mergedProducts.filter(
+      (p) => p.orgSlug === "manga" || p.orgSlug === "merchandise",
+    ).length,
+    fact_engagement: etlBundle.engagementFacts.length,
   };
 
   let scdHistory: LoxadaWorkspaceSnapshot["dwStats"]["scdHistory"] =
@@ -502,8 +515,8 @@ export async function getWorkspaceSnapshot(): Promise<LoxadaWorkspaceSnapshot> {
     variants: etlBundle.variants,
     transactions: etlBundle.transactions,
     customers: etlBundle.customers,
-    watchFacts: SANDBOX_WATCH_FACTS,
-    subscriptionFacts: SANDBOX_SUBSCRIPTION_FACTS,
+    engagementFacts: etlBundle.engagementFacts,
+    subscriptionFacts: etlBundle.subscriptionFacts,
     etlRuns,
     auditLogs,
     staffUsers,

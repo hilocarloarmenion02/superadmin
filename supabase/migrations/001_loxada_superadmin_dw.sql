@@ -51,7 +51,7 @@ CREATE TABLE IF NOT EXISTS public.organizations (
 CREATE TABLE IF NOT EXISTS public.org_connectors (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
   organization_id UUID NOT NULL REFERENCES public.organizations(id) ON DELETE CASCADE UNIQUE,
-  adapter_type TEXT NOT NULL DEFAULT 'sandbox' CHECK (adapter_type IN ('merch_supabase', 'anime_supabase', 'manga_supabase', 'custom_supabase', 'sandbox')),
+  adapter_type TEXT NOT NULL DEFAULT 'custom_supabase' CHECK (adapter_type IN ('merch_supabase', 'anime_supabase', 'manga_supabase', 'custom_supabase')),
   supabase_url TEXT,
   encrypted_api_key TEXT,
   key_hint TEXT,
@@ -200,42 +200,33 @@ CREATE TABLE IF NOT EXISTS public.dim_user (
   rfm_segment TEXT DEFAULT 'Standard'
 );
 
--- Snowflake Hierarchy Parent: Title (Shared IP)
+-- Conformed Dimension: Category / Genre (Manga categories, Anime genres, Merch categories)
+CREATE TABLE IF NOT EXISTS public.dim_category (
+  category_key SERIAL PRIMARY KEY,
+  category_slug TEXT NOT NULL UNIQUE,
+  category_name TEXT NOT NULL,
+  source_domain TEXT NOT NULL DEFAULT 'cross_org' CHECK (source_domain IN ('manga_category', 'anime_genre', 'merch_category', 'cross_org')),
+  parent_group TEXT
+);
+
+-- Snowflake Hierarchy Parent: Title (Shared IP across Manga series, Anime titles, Merch series)
 CREATE TABLE IF NOT EXISTS public.dim_title (
   title_key SERIAL PRIMARY KEY,
   title_slug TEXT NOT NULL UNIQUE,
   title_name TEXT NOT NULL,
   title_type TEXT NOT NULL DEFAULT 'Manga & Light Novel',
   status TEXT NOT NULL DEFAULT 'ongoing',
-  release_date DATE
+  release_year INTEGER,
+  rating NUMERIC(4, 2)
 );
 
--- Snowflake Child 1: Story Arc -> dim_title
-CREATE TABLE IF NOT EXISTS public.dim_arc (
-  arc_key SERIAL PRIMARY KEY,
-  title_key INTEGER NOT NULL REFERENCES public.dim_title(title_key) ON DELETE CASCADE,
-  arc_slug TEXT NOT NULL UNIQUE,
-  arc_name TEXT NOT NULL,
-  arc_number INTEGER NOT NULL DEFAULT 1,
-  description TEXT
-);
-
--- Snowflake Child 2: Character -> dim_title
-CREATE TABLE IF NOT EXISTS public.dim_character (
-  character_key SERIAL PRIMARY KEY,
-  title_key INTEGER NOT NULL REFERENCES public.dim_title(title_key) ON DELETE CASCADE,
-  character_slug TEXT NOT NULL UNIQUE,
-  character_name TEXT NOT NULL,
-  character_type TEXT NOT NULL DEFAULT 'Protagonist',
-  status TEXT NOT NULL DEFAULT 'active'
-);
-
--- Dimension: Product with SCD Type 2 History Tracking (Topic 3)
+-- Dimension: Product (Snowflake child of dim_title & dim_category) with SCD Type 2 History Tracking
 CREATE TABLE IF NOT EXISTS public.dim_product (
   product_key SERIAL PRIMARY KEY,
   natural_product_id TEXT NOT NULL,
   org_key INTEGER NOT NULL REFERENCES public.dim_organization(org_key),
   title_key INTEGER REFERENCES public.dim_title(title_key),
+  category_key INTEGER REFERENCES public.dim_category(category_key),
   product_name TEXT NOT NULL,
   category TEXT NOT NULL,
   series_name TEXT,
@@ -249,7 +240,17 @@ CREATE INDEX IF NOT EXISTS idx_dim_product_current
   ON public.dim_product (natural_product_id, org_key)
   WHERE is_current = true;
 
--- Galaxy Fact 1: Fact Sales (Manga & Light Novel + Merchandise)
+-- Conformed Dimension: Supplier (Manga suppliers + Merch supplier_registry)
+CREATE TABLE IF NOT EXISTS public.dim_supplier (
+  supplier_key SERIAL PRIMARY KEY,
+  external_supplier_id TEXT NOT NULL UNIQUE,
+  org_key INTEGER NOT NULL REFERENCES public.dim_organization(org_key),
+  supplier_name TEXT NOT NULL,
+  contact_email TEXT,
+  status TEXT NOT NULL DEFAULT 'active'
+);
+
+-- Galaxy Fact 1: Fact Sales (Manga & Light Novel orders + Merchandise orders + Anime payment_requests)
 CREATE TABLE IF NOT EXISTS public.fact_sales (
   sales_id BIGSERIAL PRIMARY KEY,
   source_tx_key TEXT NOT NULL UNIQUE,
@@ -266,24 +267,7 @@ CREATE TABLE IF NOT EXISTS public.fact_sales (
   loaded_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
--- Galaxy Fact 2: Fact Views (Anime Streaming)
-CREATE TABLE IF NOT EXISTS public.fact_views (
-  view_id BIGSERIAL PRIMARY KEY,
-  source_view_key TEXT NOT NULL UNIQUE,
-  org_key INTEGER NOT NULL REFERENCES public.dim_organization(org_key),
-  user_key INTEGER NOT NULL REFERENCES public.dim_user(user_key),
-  title_key INTEGER NOT NULL REFERENCES public.dim_title(title_key),
-  arc_key INTEGER REFERENCES public.dim_arc(arc_key),
-  character_key INTEGER REFERENCES public.dim_character(character_key),
-  time_id INTEGER NOT NULL REFERENCES public.dim_time(time_id),
-  episode_number INTEGER NOT NULL DEFAULT 1,
-  view_count INTEGER NOT NULL DEFAULT 1,
-  watch_duration_mins NUMERIC(8, 2) NOT NULL DEFAULT 24.0,
-  completion_pct NUMERIC(5, 2) NOT NULL DEFAULT 100.0,
-  loaded_at TIMESTAMPTZ NOT NULL DEFAULT now()
-);
-
--- Galaxy Fact 3: Fact Subscriptions (Manga & Light Novel + Anime)
+-- Galaxy Fact 2: Fact Subscriptions (Anime subscriptions & payment_requests only)
 CREATE TABLE IF NOT EXISTS public.fact_subs (
   subs_id BIGSERIAL PRIMARY KEY,
   source_sub_key TEXT NOT NULL UNIQUE,
@@ -291,24 +275,42 @@ CREATE TABLE IF NOT EXISTS public.fact_subs (
   user_key INTEGER NOT NULL REFERENCES public.dim_user(user_key),
   time_id INTEGER NOT NULL REFERENCES public.dim_time(time_id),
   subscription_type TEXT NOT NULL,
+  subscription_status TEXT NOT NULL DEFAULT 'active',
   subscription_count INTEGER NOT NULL DEFAULT 1,
   active_count INTEGER NOT NULL DEFAULT 1,
   mrr_amount NUMERIC(12, 2) NOT NULL DEFAULT 0,
+  expires_at TIMESTAMPTZ,
   loaded_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
--- Galaxy Fact 4: Fact Inventory Snapshot (Periodic Inventory Monitoring)
+-- Galaxy Fact 3: Fact Inventory Snapshot (Periodic Inventory Monitoring for Manga & Merch)
 CREATE TABLE IF NOT EXISTS public.fact_inventory_snapshot (
   snapshot_id BIGSERIAL PRIMARY KEY,
   snapshot_key TEXT NOT NULL UNIQUE,
   org_key INTEGER NOT NULL REFERENCES public.dim_organization(org_key),
   product_key INTEGER NOT NULL REFERENCES public.dim_product(product_key),
+  supplier_key INTEGER REFERENCES public.dim_supplier(supplier_key),
   time_id INTEGER NOT NULL REFERENCES public.dim_time(time_id),
   stock_on_hand INTEGER NOT NULL DEFAULT 0,
   reserved_stock INTEGER NOT NULL DEFAULT 0,
   reorder_threshold INTEGER NOT NULL DEFAULT 10,
   stockout_flag BOOLEAN NOT NULL DEFAULT false,
   inventory_value NUMERIC(14, 2) NOT NULL DEFAULT 0,
+  loaded_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+-- Galaxy Fact 4: Fact Engagement (Manga series_views/series_follows/reviews + Anime favorites/episodes/rating)
+CREATE TABLE IF NOT EXISTS public.fact_engagement (
+  engagement_id BIGSERIAL PRIMARY KEY,
+  source_engagement_key TEXT NOT NULL UNIQUE,
+  org_key INTEGER NOT NULL REFERENCES public.dim_organization(org_key),
+  title_key INTEGER NOT NULL REFERENCES public.dim_title(title_key),
+  category_key INTEGER REFERENCES public.dim_category(category_key),
+  time_id INTEGER NOT NULL REFERENCES public.dim_time(time_id),
+  views_count INTEGER NOT NULL DEFAULT 0,
+  follows_or_favorites INTEGER NOT NULL DEFAULT 0,
+  episode_or_chapter_count INTEGER NOT NULL DEFAULT 0,
+  rating NUMERIC(4, 2) NOT NULL DEFAULT 0,
   loaded_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
@@ -381,14 +383,14 @@ ALTER TABLE public.stg_transactions ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.dim_organization ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.dim_time ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.dim_user ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.dim_category ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.dim_title ENABLE ROW LEVEL SECURITY;
-ALTER TABLE public.dim_arc ENABLE ROW LEVEL SECURITY;
-ALTER TABLE public.dim_character ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.dim_product ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.dim_supplier ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.fact_sales ENABLE ROW LEVEL SECURITY;
-ALTER TABLE public.fact_views ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.fact_subs ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.fact_inventory_snapshot ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.fact_engagement ENABLE ROW LEVEL SECURITY;
 
 -- Policies for authenticated Loxada operators
 DO $$
@@ -398,9 +400,9 @@ DECLARE
     'superadmin_profiles', 'system_settings', 'organizations', 'org_connectors',
     'etl_runs', 'etl_data_quality_logs', 'admin_audit_logs', 'prescriptive_decisions',
     'stg_products', 'stg_transactions',
-    'dim_organization', 'dim_time', 'dim_user', 'dim_title', 'dim_arc',
-    'dim_character', 'dim_product', 'fact_sales', 'fact_views', 'fact_subs',
-    'fact_inventory_snapshot'
+    'dim_organization', 'dim_time', 'dim_user', 'dim_category', 'dim_title',
+    'dim_product', 'dim_supplier', 'fact_sales', 'fact_subs',
+    'fact_inventory_snapshot', 'fact_engagement'
   ];
 BEGIN
   FOREACH tbl IN ARRAY tables_list LOOP
@@ -422,25 +424,30 @@ ON CONFLICT (id) DO NOTHING;
 
 INSERT INTO public.organizations (slug, code, name, business_type, pipeline_stage, description, accent_color, status)
 VALUES
-  ('manga', 'ORG-A', 'Manga & Light Novel', 'Source Content (Digital & Print)', 1, 'Publishes original manga chapters, print/digital light novel volumes, subscriptions, and pre-orders.', '#d97706', 'active'),
-  ('anime', 'ORG-B', 'Anime', 'Streaming Adaptation', 2, 'Licenses and streams episodic anime adaptations derived from top-performing Manga & Light Novel titles.', '#6366f1', 'active'),
-  ('merchandise', 'ORG-C', 'Merchandise (LOXADA ACM)', 'Physical Goods & Apparel E-Commerce', 3, 'Designs and fulfills anime-inspired apparel, hoodies, jackets, and collectibles via variants and inventory control.', '#10b981', 'active')
+  ('manga', 'ORG-A', 'Manga & Light Novel', 'Source Content & Print/Digital Retail', 1, 'Publishes original manga chapters, light novel chapters, print/digital products, series views/follows, reviews, and customer orders.', '#d97706', 'active'),
+  ('anime', 'ORG-B', 'Anime', 'Streaming Adaptation & Subscriptions', 2, 'Streams episodic anime adaptations, tracks genres/favorites, and manages streaming subscriptions and payment requests.', '#6366f1', 'active'),
+  ('merchandise', 'ORG-C', 'Merchandise (LOXADA ACM)', 'Physical Goods & Apparel E-Commerce', 3, 'Designs and fulfills anime-inspired apparel, hoodies, jackets, and collectibles via size variants, inventory movements, and shipments.', '#10b981', 'active')
 ON CONFLICT (slug) DO NOTHING;
 
 INSERT INTO public.org_connectors (organization_id, adapter_type, supabase_url, write_enabled, field_mapping, last_sync_status)
 SELECT id,
   CASE slug
+    WHEN 'manga' THEN 'manga_supabase'
+    WHEN 'anime' THEN 'anime_supabase'
     WHEN 'merchandise' THEN 'merch_supabase'
-    WHEN 'anime' THEN 'sandbox'
-    ELSE 'sandbox'
+    ELSE 'custom_supabase'
   END,
   CASE slug
+    WHEN 'manga' THEN 'https://lqgpcyejbzrdxlnvwgch.supabase.co'
+    WHEN 'anime' THEN 'https://syjunrawvjxnniwwhspx.supabase.co'
     WHEN 'merchandise' THEN 'https://dpaxjgrdvdgjocavbbnp.supabase.co'
     ELSE NULL
   END,
   false,
   CASE slug
-    WHEN 'merchandise' THEN '{"products_table":"products","variants_table":"product_variants","orders_table":"orders","order_items_table":"order_items","profiles_table":"profiles"}'::jsonb
+    WHEN 'manga' THEN '{"products_table":"products","variants_table":"product_variants","categories_table":"categories","suppliers_table":"suppliers","warehouses_table":"warehouses","series_table":"manga_series","chapters_table":"chapters","novel_chapters_table":"novel_chapters","orders_table":"orders","order_items_table":"order_items","analytics_history_table":"analytics_history","series_views_table":"series_views","reviews_table":"reviews","series_follows_table":"series_follows","profiles_table":"profiles","inventory_movements_table":"inventory_movements","refunds_table":"refunds"}'::jsonb
+    WHEN 'anime' THEN '{"anime_table":"anime","genres_table":"genres","anime_genres_table":"anime_genres","episodes_table":"episodes","subscriptions_table":"subscriptions","payment_requests_table":"payment_requests","favorites_table":"favorites"}'::jsonb
+    WHEN 'merchandise' THEN '{"products_table":"products","variants_table":"product_variants","orders_table":"orders","order_items_table":"order_items","profiles_table":"profiles","supplier_registry_table":"supplier_registry","inventory_movements_table":"inventory_movements","payments_table":"payments","shipments_table":"shipments","returns_table":"returns"}'::jsonb
     ELSE '{}'::jsonb
   END,
   'never'

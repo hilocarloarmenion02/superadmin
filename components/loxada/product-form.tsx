@@ -36,26 +36,42 @@ export function ProductForm({
   const [sku, setSku] = useState(initialProduct?.sku || "");
   const [name, setName] = useState(initialProduct?.name || "");
   const [seriesTitle, setSeriesTitle] = useState(
-    initialProduct?.seriesTitle || "Asterfall Universe",
+    initialProduct?.seriesTitle || "",
   );
   const [category, setCategory] = useState(
-    initialProduct?.category || "Hoodies",
+    initialProduct?.category || (orgSlug === "anime" ? "Action / Drama" : orgSlug === "manga" ? "Manga" : "Hoodies"),
   );
   const [formatOrSize, setFormatOrSize] = useState(
-    initialProduct?.formatOrSize || "S, M, L, XL",
+    initialProduct?.formatOrSize || (orgSlug === "manga" ? "Manga" : orgSlug === "anime" ? "HD Stream" : "S, M, L, XL"),
   );
   const [priceUsd, setPriceUsd] = useState(
-    initialProduct ? String(initialProduct.priceUsd) : "45.00",
+    initialProduct ? String(initialProduct.priceUsd) : "25.00",
   );
   const [stockQty, setStockQty] = useState(
     initialProduct ? String(initialProduct.stockQty) : "25",
   );
+  const [releaseYear, setReleaseYear] = useState(
+    initialProduct?.raw?.release_year ? String(initialProduct.raw.release_year) : String(new Date().getFullYear()),
+  );
+  const [rating, setRating] = useState(
+    initialProduct?.raw?.rating !== undefined ? String(initialProduct.raw.rating) : "8.5",
+  );
+  const [featured, setFeatured] = useState(
+    Boolean(initialProduct?.raw?.featured),
+  );
   const [isActive, setIsActive] = useState(initialProduct?.isActive ?? true);
-  const [description, setDescription] = useState("");
+  const [description, setDescription] = useState(
+    typeof initialProduct?.raw?.synopsis === "string"
+      ? initialProduct.raw.synopsis
+      : typeof initialProduct?.raw?.description === "string"
+        ? initialProduct.raw.description
+        : "",
+  );
   const [saving, setSaving] = useState(false);
   const [feedback, setFeedback] = useState<string | null>(null);
 
   const selectedOrg = snapshot.organizations.find((o) => o.slug === orgSlug);
+  const isAnime = orgSlug === "anime";
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -71,13 +87,16 @@ export function ProductForm({
           orgSlug,
           sku,
           name,
-          seriesTitle,
+          seriesTitle: seriesTitle || name,
           category,
-          formatOrSize,
-          priceUsd: Number(priceUsd),
-          stockQty: Number(stockQty),
+          formatOrSize: isAnime ? "HD Stream" : formatOrSize,
+          priceUsd: isAnime ? 0 : Number(priceUsd),
+          stockQty: isAnime ? 0 : Number(stockQty),
           isActive,
           description,
+          releaseYear: isAnime && releaseYear ? Number(releaseYear) : null,
+          rating: isAnime && rating ? Number(rating) : null,
+          featured: isAnime ? featured : undefined,
         }),
       });
       const data = await res.json();
@@ -150,72 +169,127 @@ export function ProductForm({
             </div>
 
             <div>
-              <Label>Product / Title Name</Label>
+              <Label>{isAnime ? "Anime Title Name" : "Product / Title Name"}</Label>
               <Input
                 required
                 value={name}
                 onChange={(e) => setName(e.target.value)}
-                placeholder="e.g. Kael Crimson Heavyweight Hoodie"
+                placeholder={
+                  isAnime
+                    ? "e.g. Attack on Titan"
+                    : orgSlug === "manga"
+                      ? "e.g. Chainsaw Man Vol. 1"
+                      : "e.g. Loxada Heavyweight Hoodie"
+                }
               />
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-              <div>
-                <Label>Series / IP</Label>
-                <Input
-                  value={seriesTitle}
-                  onChange={(e) => setSeriesTitle(e.target.value)}
-                  placeholder="Asterfall Universe"
-                />
-              </div>
-              <div>
-                <Label>Category</Label>
-                <Input
-                  value={category}
-                  onChange={(e) => setCategory(e.target.value)}
-                  placeholder="Hoodies / Manga Print"
-                />
-              </div>
-              <div>
-                <Label>Sizes / Format</Label>
-                <Input
-                  value={formatOrSize}
-                  onChange={(e) => setFormatOrSize(e.target.value)}
-                  placeholder="S, M, L, XL"
-                />
-              </div>
-            </div>
+            {isAnime ? (
+              <>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                  <div>
+                    <Label>Genres (Display)</Label>
+                    <Input
+                      value={category}
+                      onChange={(e) => setCategory(e.target.value)}
+                      placeholder="e.g. Action / Fantasy"
+                    />
+                  </div>
+                  <div>
+                    <Label>Release Year</Label>
+                    <Input
+                      type="number"
+                      min={1980}
+                      max={2035}
+                      value={releaseYear}
+                      onChange={(e) => setReleaseYear(e.target.value)}
+                    />
+                  </div>
+                  <div>
+                    <Label>Rating (0–10)</Label>
+                    <Input
+                      type="number"
+                      step="0.1"
+                      min={0}
+                      max={10}
+                      value={rating}
+                      onChange={(e) => setRating(e.target.value)}
+                    />
+                  </div>
+                </div>
+                <div className="rounded-md border bg-muted/30 px-3 py-2 text-xs text-muted-foreground">
+                  Anime&apos;s Supabase <code>anime</code> table stores title, synopsis, release year, rating, and featured flags (no retail price or physical stock; monetization lives in <code>subscriptions</code> &amp; <code>payment_requests</code>).
+                </div>
+                <label className="flex items-center gap-2 text-sm">
+                  <input
+                    type="checkbox"
+                    checked={featured}
+                    onChange={(e) => setFeatured(e.target.checked)}
+                  />
+                  <span>Featured anime title</span>
+                </label>
+              </>
+            ) : (
+              <>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                  <div>
+                    <Label>Series / IP</Label>
+                    <Input
+                      value={seriesTitle}
+                      onChange={(e) => setSeriesTitle(e.target.value)}
+                      placeholder="e.g. One Piece / Original IP"
+                    />
+                  </div>
+                  <div>
+                    <Label>{orgSlug === "manga" ? "Genre / Category" : "Category"}</Label>
+                    <Input
+                      value={category}
+                      onChange={(e) => setCategory(e.target.value)}
+                      placeholder={orgSlug === "manga" ? "Shonen / Light Novel" : "Hoodies / Apparel"}
+                    />
+                  </div>
+                  <div>
+                    <Label>{orgSlug === "manga" ? "Format (Manga / Light Novel / Merchandise)" : "Sizes / Format"}</Label>
+                    <Input
+                      value={formatOrSize}
+                      onChange={(e) => setFormatOrSize(e.target.value)}
+                      placeholder={orgSlug === "manga" ? "Manga" : "S, M, L, XL"}
+                    />
+                  </div>
+                </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-              <div>
-                <Label>Unit Price (USD base)</Label>
-                <Input
-                  type="number"
-                  step="0.01"
-                  min={0}
-                  required
-                  value={priceUsd}
-                  onChange={(e) => setPriceUsd(e.target.value)}
-                />
-              </div>
-              <div>
-                <Label>Stock Quantity</Label>
-                <Input
-                  type="number"
-                  min={0}
-                  required
-                  value={stockQty}
-                  onChange={(e) => setStockQty(e.target.value)}
-                />
-              </div>
-            </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  <div>
+                    <Label>Unit Price (USD base)</Label>
+                    <Input
+                      type="number"
+                      step="0.01"
+                      min={0}
+                      required
+                      value={priceUsd}
+                      onChange={(e) => setPriceUsd(e.target.value)}
+                    />
+                  </div>
+                  <div>
+                    <Label>Stock Quantity</Label>
+                    <Input
+                      type="number"
+                      min={0}
+                      required
+                      value={stockQty}
+                      onChange={(e) => setStockQty(e.target.value)}
+                    />
+                  </div>
+                </div>
+              </>
+            )}
 
             <div>
-              <Label>Description</Label>
+              <Label>{isAnime ? "Synopsis" : "Description / Synopsis"}</Label>
               <Input
                 value={description}
                 onChange={(e) => setDescription(e.target.value)}
-                placeholder="Optional product specification or edition notes"
+                placeholder={isAnime ? "Anime series synopsis" : "Optional product specification or synopsis"}
               />
             </div>
 

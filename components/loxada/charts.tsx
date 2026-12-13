@@ -11,6 +11,13 @@ export function BarChartSvg({
   valueFormatter?: (v: number) => string;
   barColorClass?: string;
 }) {
+  if (data.length === 0) {
+    return (
+      <div className="h-44 flex items-center justify-center rounded-md border border-dashed text-xs text-muted-foreground">
+        No live data available yet.
+      </div>
+    );
+  }
   const maxVal = Math.max(...data.map((d) => d.value), 1);
   const height = 180;
   const barWidth = 36;

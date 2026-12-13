@@ -31,7 +31,7 @@ export default function AdminDashboardPage() {
   const { snapshot, money } = useWorkspace();
   const summary = summarizeGalaxyFacts(
     snapshot.transactions,
-    snapshot.watchFacts,
+    snapshot.engagementFacts,
     snapshot.subscriptionFacts,
   );
 
@@ -100,7 +100,7 @@ export default function AdminDashboardPage() {
               {money(summary.combinedRevenueUsd)}
             </div>
             <p className="text-xs text-muted-foreground mt-1">
-              Sales {money(summary.salesRevUsd)} + Subs{" "}
+              Sales {money(summary.salesRevUsd)} + Anime Subs{" "}
               {money(summary.subMrrUsd)}
             </p>
           </CardContent>
@@ -108,7 +108,7 @@ export default function AdminDashboardPage() {
 
         <Card>
           <CardHeader className="pb-2 flex flex-row items-center justify-between">
-            <CardDescription>Active Subscriptions</CardDescription>
+            <CardDescription>Anime Active Subscriptions</CardDescription>
             <Users className="h-4 w-4 text-indigo-500" />
           </CardHeader>
           <CardContent>
@@ -116,20 +116,24 @@ export default function AdminDashboardPage() {
               {summary.activeSubs.toLocaleString()}
             </div>
             <p className="text-xs text-muted-foreground mt-1">
-              Manga Reader Nook + Anime Simulcast 4K
+              From Anime <code>subscriptions</code> &amp;{" "}
+              <code>payment_requests</code>
             </p>
           </CardContent>
         </Card>
 
         <Card>
           <CardHeader className="pb-2 flex flex-row items-center justify-between">
-            <CardDescription>Avg Streaming Completion</CardDescription>
+            <CardDescription>Content Engagement &amp; Rating</CardDescription>
             <Activity className="h-4 w-4 text-violet-500" />
           </CardHeader>
           <CardContent>
-            <div className="text-2xl font-bold">{summary.avgCompletion}%</div>
+            <div className="text-2xl font-bold">
+              {summary.totalEpisodesOrChapters.toLocaleString()} Eps/Chs
+            </div>
             <p className="text-xs text-muted-foreground mt-1">
-              {summary.totalViews.toLocaleString()} total tracked episode views
+              Avg Rating {summary.avgRating}/10 •{" "}
+              {summary.totalViews.toLocaleString()} Manga Views
             </p>
           </CardContent>
         </Card>
@@ -160,8 +164,8 @@ export default function AdminDashboardPage() {
                 The Loxada IP Business Pipeline
               </CardTitle>
               <CardDescription>
-                Source content performance informs Anime adaptation licensing and
-                Merchandise production drops.
+                All three Loxada organizations connected into the Central Data
+                Warehouse.
               </CardDescription>
             </div>
             <Link href="/orgs">
@@ -183,7 +187,7 @@ export default function AdminDashboardPage() {
               const orgSubs = snapshot.subscriptionFacts
                 .filter((f) => f.orgSlug === org.slug)
                 .reduce((s, f) => s + f.mrrUsd, 0);
-              const isLive = org.connector.adapterType === "merch_supabase";
+              const isLive = org.connector.hasKey;
 
               return (
                 <Link
@@ -200,7 +204,7 @@ export default function AdminDashboardPage() {
                         variant={isLive ? "default" : "secondary"}
                         className="text-[10px]"
                       >
-                        {isLive ? "Live Supabase" : "Sandbox Adapter"}
+                        {isLive ? "Live Supabase" : "Not Configured"}
                       </Badge>
                     </div>
                     <div className="flex items-center gap-2 font-semibold group-hover:text-primary">
@@ -240,8 +244,8 @@ export default function AdminDashboardPage() {
               Consolidated Revenue by Organization
             </CardTitle>
             <CardDescription>
-              Combined transactional sales &amp; subscription MRR across ORG-A,
-              ORG-B, and ORG-C.
+              Combined transactional sales &amp; Anime subscription MRR across
+              ORG-A, ORG-B, and ORG-C.
             </CardDescription>
           </CardHeader>
           <CardContent>
@@ -345,8 +349,9 @@ export default function AdminDashboardPage() {
                   <span>
                     Last ETL Sync:{" "}
                     <strong>{snapshot.etlRuns[0].recordsLoaded} records</strong>{" "}
-                    loaded ({snapshot.etlRuns[0].reconciliation.merchLiveProductsCount}{" "}
-                    live Merch SKUs)
+                    loaded (
+                    {snapshot.products.filter((p) => p.source === "live_supabase").length}{" "}
+                    live SKUs across 3 orgs)
                   </span>
                 </div>
                 <Badge variant="outline">

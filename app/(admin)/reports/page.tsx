@@ -27,7 +27,7 @@ export default function ReportsPage() {
   const [tab, setTab] = useState<ReportTab>("consolidated");
   const summary = summarizeGalaxyFacts(
     snapshot.transactions,
-    snapshot.watchFacts,
+    snapshot.engagementFacts,
     snapshot.subscriptionFacts,
   );
 
@@ -60,6 +60,14 @@ export default function ReportsPage() {
     URL.revokeObjectURL(url);
   };
 
+  const mangaChaptersTotal = snapshot.engagementFacts
+    .filter((e) => e.orgSlug === "manga")
+    .reduce((s, e) => s + e.episodeOrChapterCount, 0);
+
+  const animeCount = snapshot.products.filter(
+    (p) => p.orgSlug === "anime",
+  ).length;
+
   return (
     <div className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
@@ -68,8 +76,8 @@ export default function ReportsPage() {
             Consolidated &amp; Organization BI Reports
           </h1>
           <p className="text-sm text-muted-foreground">
-            Executive Scorecards, 6 Organization Mart Reports, and Descriptive /
-            Predictive / Prescriptive BI.
+            Executive Scorecards, Department Mart Reports grounded in live
+            schemas, and Descriptive / Predictive / Prescriptive BI.
           </p>
         </div>
         <div className="flex gap-2 no-print">
@@ -96,7 +104,7 @@ export default function ReportsPage() {
         {(
           [
             ["consolidated", "Consolidated Report"],
-            ["marts", "6 Org Marts"],
+            ["marts", "Org Mart Summaries"],
             ["descriptive", "Descriptive BI"],
             ["predictive", "Predictive BI"],
             ["prescriptive", "Prescriptive BI"],
@@ -134,7 +142,7 @@ export default function ReportsPage() {
                       <th className="py-2 pr-3">Code</th>
                       <th className="py-2 pr-3">Catalog Items</th>
                       <th className="py-2 pr-3">Sales Revenue</th>
-                      <th className="py-2 pr-3">Subscription MRR</th>
+                      <th className="py-2 pr-3">Anime Sub MRR</th>
                       <th className="py-2 text-right">Combined Total</th>
                     </tr>
                   </thead>
@@ -189,48 +197,48 @@ export default function ReportsPage() {
           {[
             {
               org: "ORG-A: Manga & Light Novel",
-              title: "mart.revenue_report",
+              title: "orders & analytics_history",
               metric: money(
                 snapshot.transactions
                   .filter((t) => t.orgSlug === "manga")
                   .reduce((s, t) => s + t.totalAmountUsd, 0),
               ),
-              detail: "Print & Digital volume sales across branches",
-              status: "Processed",
+              detail: "Print & Digital product sales across Manga & LN",
+              status: "Live Catalog",
             },
             {
               org: "ORG-A: Manga & Light Novel",
-              title: "mart.top_chapters",
-              metric: "Asterfall: Dawn Vol. 1",
-              detail: "Highest reader conversion & pre-order velocity",
-              status: "Processed",
+              title: "manga_series & chapters",
+              metric: `${mangaChaptersTotal} Chapters`,
+              detail: "Live serialized manga & light novel chapters indexed",
+              status: "Live Connected",
             },
             {
-              org: "ORG-B: Anime (Streaming)",
-              title: "mart.completion_rate",
-              metric: `${summary.avgCompletion}%`,
-              detail: "Weighted episode finish rate across Season 1",
-              status: "Processed",
+              org: "ORG-B: Anime",
+              title: "anime, genres & episodes",
+              metric: `${animeCount} Titles (${summary.avgRating}/10)`,
+              detail: "Live streaming catalog, episode counts & ratings",
+              status: "Live Connected",
             },
             {
-              org: "ORG-B: Anime (Streaming)",
-              title: "mart.new_subs_by_month",
+              org: "ORG-B: Anime",
+              title: "subscriptions & payment_requests",
               metric: `${summary.activeSubs.toLocaleString()} Active`,
-              detail: "Monthly recurring streaming entitlements",
-              status: "Processed",
+              detail: "Standard & Premium plan subscriptions + GCash/Maya",
+              status: "RLS Guarded",
             },
             {
               org: "ORG-C: Merchandise (LOXADA ACM)",
-              title: "mart.sales_by_series",
+              title: "products & series",
               metric: `${snapshot.products.filter((p) => p.orgSlug === "merchandise").length} Live SKUs`,
-              detail: "Live Supabase product catalog & series performance",
+              detail: "Live Supabase product catalog & series breakdown",
               status: "Live Connected",
             },
             {
               org: "ORG-C: Merchandise (LOXADA ACM)",
-              title: "mart.sellout_speed",
-              metric: `${snapshot.variants.filter((v) => v.stock <= v.reorderThreshold).length} Fast-Moving`,
-              detail: "Variants approaching reorder threshold",
+              title: "product_variants & stock",
+              metric: `${snapshot.variants.filter((v) => v.orgSlug === "merchandise" && v.stock <= v.reorderThreshold).length} Low-Stock`,
+              detail: "Variants & reserved stock approaching reorder threshold",
               status: "Live Connected",
             },
           ].map((m) => (

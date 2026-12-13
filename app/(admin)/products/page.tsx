@@ -131,11 +131,11 @@ export default function ProductsPage() {
                           }
                           className="text-[10px]"
                         >
-                          {p.source === "live_supabase" ? "Live DB" : "Sandbox"}
+                          {p.source === "live_supabase" ? "Live DB" : "Staging"}
                         </Badge>
                       </td>
                       <td className="py-2.5 pr-3 font-medium">
-                        {money(p.priceUsd)}
+                        {p.orgSlug === "anime" ? "Sub Tier" : money(p.priceUsd)}
                       </td>
                       <td
                         className={`py-2.5 pr-3 font-mono ${
@@ -144,7 +144,7 @@ export default function ProductsPage() {
                             : ""
                         }`}
                       >
-                        {p.stockQty}
+                        {p.orgSlug === "anime" ? "Streaming" : p.stockQty}
                       </td>
                       <td className="py-2.5 pr-3">
                         <Badge variant={p.isActive ? "outline" : "secondary"}>

@@ -1,8 +1,8 @@
 import {
+  EngagementFactRecord,
   SubscriptionFactRecord,
   UnifiedProduct,
   UnifiedTransaction,
-  WatchFactRecord,
 } from "@/lib/types";
 
 export type OlapRowDim =
@@ -23,10 +23,10 @@ export type OlapMeasure =
   | "avg_order_usd";
 
 export interface OlapFilter {
-  orgSlug?: string; // Slice by org
-  year?: string; // Slice by year
-  quarter?: string; // Dice by quarter
-  series?: string; // Dice by series
+  orgSlug?: string;
+  year?: string;
+  quarter?: string;
+  series?: string;
 }
 
 export interface OlapPivotResult {
@@ -86,9 +86,12 @@ export function computeOlapPivot(
     productByName.set(p.name, p);
   }
 
-  // Slice & Dice filtering
   const filtered = transactions.filter((tx) => {
-    if (filters.orgSlug && filters.orgSlug !== "all" && tx.orgSlug !== filters.orgSlug) {
+    if (
+      filters.orgSlug &&
+      filters.orgSlug !== "all" &&
+      tx.orgSlug !== filters.orgSlug
+    ) {
       return false;
     }
     const d = new Date(tx.txDate);
@@ -100,13 +103,20 @@ export function computeOlapPivot(
     if (filters.quarter && filters.quarter !== "all" && q !== filters.quarter) {
       return false;
     }
-    if (filters.series && filters.series !== "all" && tx.titleName !== filters.series) {
+    if (
+      filters.series &&
+      filters.series !== "all" &&
+      tx.titleName !== filters.series
+    ) {
       return false;
     }
     return true;
   });
 
-  const sumMap: Record<string, Record<string, { rev: number; qty: number; cnt: number }>> = {};
+  const sumMap: Record<
+    string,
+    Record<string, { rev: number; qty: number; cnt: number }>
+  > = {};
   const rowSet = new Set<string>();
   const colSet = new Set<string>();
 
@@ -125,7 +135,9 @@ export function computeOlapPivot(
   const rows = Array.from(rowSet).sort();
   const cols = Array.from(colSet).sort();
 
-  const pickVal = (cell: { rev: number; qty: number; cnt: number } | undefined) => {
+  const pickVal = (
+    cell: { rev: number; qty: number; cnt: number } | undefined,
+  ) => {
     if (!cell) return 0;
     if (measure === "revenue_usd") return Number(cell.rev.toFixed(2));
     if (measure === "units_sold") return cell.qty;
@@ -164,7 +176,6 @@ export function computeOlapPivot(
     rowTotals[r] = pickVal({ rev: rRev, qty: rQty, cnt: rCnt });
   }
 
-  // Recompute colTotals cleanly for avg_order_usd
   if (measure === "avg_order_usd") {
     for (const c of cols) {
       let cRev = 0;
@@ -195,26 +206,33 @@ export function computeOlapPivot(
 
 export function summarizeGalaxyFacts(
   transactions: UnifiedTransaction[],
-  watchFacts: WatchFactRecord[],
+  engagementFacts: EngagementFactRecord[],
   subscriptionFacts: SubscriptionFactRecord[],
 ) {
   const salesRevUsd = transactions.reduce((s, t) => s + t.totalAmountUsd, 0);
   const subMrrUsd = subscriptionFacts.reduce((s, f) => s + f.mrrUsd, 0);
-  const totalViews = watchFacts.reduce((s, w) => s + w.viewCount, 0);
-  const avgCompletion =
-    watchFacts.length > 0
-      ? watchFacts.reduce((s, w) => s + w.completionPct, 0) / watchFacts.length
+  const totalViews = engagementFacts.reduce((s, e) => s + e.viewsCount, 0);
+  const totalEpisodesOrChapters = engagementFacts.reduce(
+    (s, e) => s + e.episodeOrChapterCount,
+    0,
+  );
+  const rated = engagementFacts.filter((e) => e.rating > 0);
+  const avgRating =
+    rated.length > 0
+      ? rated.reduce((s, e) => s + e.rating, 0) / rated.length
       : 0;
-  const activeSubs = subscriptionFacts
-    .slice(-2)
-    .reduce((s, f) => s + f.activeCount, 0);
+  const activeSubs =
+    subscriptionFacts.length > 0
+      ? subscriptionFacts[subscriptionFacts.length - 1].activeCount
+      : 0;
 
   return {
     salesRevUsd: Number(salesRevUsd.toFixed(2)),
     subMrrUsd: Number(subMrrUsd.toFixed(2)),
     combinedRevenueUsd: Number((salesRevUsd + subMrrUsd).toFixed(2)),
     totalViews,
-    avgCompletion: Number(avgCompletion.toFixed(1)),
+    totalEpisodesOrChapters,
+    avgRating: Number(avgRating.toFixed(2)),
     activeSubs,
   };
 }

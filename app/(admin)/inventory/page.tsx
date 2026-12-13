@@ -27,9 +27,14 @@ export default function InventoryPage() {
   const [reason, setReason] = useState("Restock audit adjustment");
   const [saving, setSaving] = useState(false);
 
+  const physicalProducts = useMemo(
+    () => snapshot.products.filter((p) => p.orgSlug !== "anime"),
+    [snapshot.products],
+  );
+
   const filteredProducts = useMemo(() => {
     const q = search.toLowerCase().trim();
-    return snapshot.products.filter((p) => {
+    return physicalProducts.filter((p) => {
       const isLow = p.reorderThreshold > 0 && p.stockQty <= p.reorderThreshold;
       if (lowStockOnly && !isLow) return false;
       if (
@@ -42,14 +47,14 @@ export default function InventoryPage() {
       }
       return true;
     });
-  }, [snapshot.products, search, lowStockOnly]);
+  }, [physicalProducts, search, lowStockOnly]);
 
-  const totalUnits = snapshot.products.reduce((s, p) => s + p.stockQty, 0);
+  const totalUnits = physicalProducts.reduce((s, p) => s + p.stockQty, 0);
   const totalReserved = snapshot.variants.reduce(
     (s, v) => s + v.reservedStock,
     0,
   );
-  const lowCount = snapshot.products.filter(
+  const lowCount = physicalProducts.filter(
     (p) => p.reorderThreshold > 0 && p.stockQty <= p.reorderThreshold,
   ).length;
 

@@ -44,8 +44,9 @@ export default function OrganizationDashboardPage() {
     (t) => t.orgSlug === slug,
   );
   const orgSubs = snapshot.subscriptionFacts.filter((s) => s.orgSlug === slug);
-  const orgViews =
-    slug === "anime" ? snapshot.watchFacts : [];
+  const orgEngagement = snapshot.engagementFacts.filter(
+    (e) => e.orgSlug === slug,
+  );
 
   const totalSalesUsd = orgTransactions.reduce(
     (s, t) => s + t.totalAmountUsd,
@@ -54,23 +55,30 @@ export default function OrganizationDashboardPage() {
   const totalSubsUsd = orgSubs.reduce((s, f) => s + f.mrrUsd, 0);
   const totalStock = orgProducts.reduce((s, p) => s + p.stockQty, 0);
 
-  // Build chart series specific to this org
+  const isLive = org.connector.hasKey;
+
   const chartData =
     slug === "anime"
-      ? orgViews.map((w) => ({
-          label: `Ep ${w.episodeNumber}`,
-          subLabel: `${w.completionPct}%`,
-          value: w.viewCount,
+      ? orgEngagement.slice(0, 8).map((e) => ({
+          label: e.titleName,
+          subLabel: `${e.episodeOrChapterCount} ep`,
+          value: e.rating,
         }))
-      : Array.from(
-          orgProducts.reduce((map, p) => {
-            const k = p.seriesTitle || "Other";
-            map.set(k, (map.get(k) ?? 0) + (slug === "merchandise" ? p.stockQty : p.priceUsd * 10));
-            return map;
-          }, new Map<string, number>()),
-        )
-          .slice(0, 7)
-          .map(([label, value]) => ({ label, value }));
+      : slug === "manga"
+        ? orgEngagement.slice(0, 8).map((e) => ({
+            label: e.titleName,
+            subLabel: `${e.episodeOrChapterCount} ch`,
+            value: e.episodeOrChapterCount,
+          }))
+        : Array.from(
+            orgProducts.reduce((map, p) => {
+              const k = p.seriesTitle || "Other";
+              map.set(k, (map.get(k) ?? 0) + p.stockQty);
+              return map;
+            }, new Map<string, number>()),
+          )
+            .slice(0, 7)
+            .map(([label, value]) => ({ label, value }));
 
   return (
     <div className="space-y-6">
@@ -85,16 +93,8 @@ export default function OrganizationDashboardPage() {
             <Badge variant="outline" className="font-mono">
               {org.code}
             </Badge>
-            <Badge
-              variant={
-                org.connector.adapterType === "merch_supabase"
-                  ? "default"
-                  : "secondary"
-              }
-            >
-              {org.connector.adapterType === "merch_supabase"
-                ? "Live Supabase Connected"
-                : "Sandbox Adapter"}
+            <Badge variant={isLive ? "default" : "secondary"}>
+              {isLive ? "Live Supabase Connected" : "Not Configured"}
             </Badge>
           </div>
           <h1 className="text-2xl font-bold tracking-tight">{org.name}</h1>
@@ -127,7 +127,9 @@ export default function OrganizationDashboardPage() {
         </Card>
         <Card>
           <CardHeader className="pb-2">
-            <CardDescription>Catalog Items</CardDescription>
+            <CardDescription>
+              {slug === "anime" ? "Anime Catalog Titles" : "Catalog Products"}
+            </CardDescription>
           </CardHeader>
           <CardContent className="text-2xl font-bold">
             {orgProducts.length}
@@ -137,29 +139,33 @@ export default function OrganizationDashboardPage() {
           <CardHeader className="pb-2">
             <CardDescription>
               {slug === "anime"
-                ? "Avg Completion Rate"
+                ? "Avg Anime Rating"
                 : "Tracked Stock Units"}
             </CardDescription>
           </CardHeader>
           <CardContent className="text-2xl font-bold">
             {slug === "anime"
               ? `${(
-                  orgViews.reduce((s, w) => s + w.completionPct, 0) /
-                  Math.max(orgViews.length, 1)
-                ).toFixed(1)}%`
+                  orgEngagement.reduce((s, e) => s + e.rating, 0) /
+                  Math.max(orgEngagement.filter((e) => e.rating > 0).length, 1)
+                ).toFixed(2)} / 10`
               : totalStock.toLocaleString()}
           </CardContent>
         </Card>
         <Card>
           <CardHeader className="pb-2">
             <CardDescription>
-              {slug === "anime" ? "Episode Views" : "Variants / Branches"}
+              {slug === "anime"
+                ? "Live Episodes Indexed"
+                : slug === "manga"
+                  ? "Series Chapters Indexed"
+                  : "Size Variants"}
             </CardDescription>
           </CardHeader>
           <CardContent className="text-2xl font-bold">
-            {slug === "anime"
-              ? orgViews
-                  .reduce((s, w) => s + w.viewCount, 0)
+            {slug === "anime" || slug === "manga"
+              ? orgEngagement
+                  .reduce((s, e) => s + e.episodeOrChapterCount, 0)
                   .toLocaleString()
               : orgVariants.length}
           </CardContent>
@@ -172,14 +178,14 @@ export default function OrganizationDashboardPage() {
           <CardHeader>
             <CardTitle className="text-base">
               {slug === "anime"
-                ? "Episode Viewership & Completion"
-                : slug === "merchandise"
-                  ? "Live Stock by Series / IP"
-                  : "Catalog Value Index by Series"}
+                ? "Anime Titles by Rating"
+                : slug === "manga"
+                  ? "Manga & LN Series by Published Chapters"
+                  : "Live Stock by Series / IP"}
             </CardTitle>
             <CardDescription>
-              {slug === "merchandise"
-                ? "Pulled directly from dpaxjgrdvdgjocavbbnp.supabase.co"
+              {isLive
+                ? `Pulled directly from ${org.connector.supabaseUrl || "Supabase"}`
                 : "Synced via Loxada Data Warehouse staging"}
             </CardDescription>
           </CardHeader>
@@ -199,9 +205,9 @@ export default function OrganizationDashboardPage() {
 
         <Card>
           <CardHeader>
-            <CardTitle className="text-base">Top Catalog Products</CardTitle>
+            <CardTitle className="text-base">Top Catalog Items</CardTitle>
             <CardDescription>
-              Active items registered under {org.name}
+              Active records synced under {org.name}
             </CardDescription>
           </CardHeader>
           <CardContent>
@@ -210,9 +216,11 @@ export default function OrganizationDashboardPage() {
                 <thead>
                   <tr className="border-b text-left text-muted-foreground">
                     <th className="py-2 pr-3">Name</th>
-                    <th className="py-2 pr-3">Series</th>
-                    <th className="py-2 pr-3">Price</th>
-                    <th className="py-2 text-right">Stock</th>
+                    <th className="py-2 pr-3">Category / Genre</th>
+                    <th className="py-2 pr-3">Price / Tier</th>
+                    <th className="py-2 text-right">
+                      {slug === "anime" ? "Format" : "Stock"}
+                    </th>
                   </tr>
                 </thead>
                 <tbody>
@@ -227,11 +235,11 @@ export default function OrganizationDashboardPage() {
                         </Link>
                       </td>
                       <td className="py-2 pr-3 text-muted-foreground">
-                        {p.seriesTitle}
+                        {p.category}
                       </td>
                       <td className="py-2 pr-3">{money(p.priceUsd)}</td>
                       <td className="py-2 text-right font-mono">
-                        {p.stockQty}
+                        {slug === "anime" ? p.formatOrSize : p.stockQty}
                       </td>
                     </tr>
                   ))}
@@ -242,13 +250,15 @@ export default function OrganizationDashboardPage() {
         </Card>
       </div>
 
-      {/* Transactions or Watch Facts */}
+      {/* Bottom Table: Grounded strictly in real dept tables */}
       <Card>
         <CardHeader>
           <CardTitle className="text-base">
             {slug === "anime"
-              ? "Recent Anime Watch & Subscription Marts"
-              : "Recent Organization Transactions"}
+              ? "Anime Engagement & Subscription Marts"
+              : slug === "manga"
+                ? "Manga & Light Novel Series Engagement & Orders"
+                : "Recent Organization Transactions"}
           </CardTitle>
         </CardHeader>
         <CardContent>
@@ -257,26 +267,26 @@ export default function OrganizationDashboardPage() {
               <table className="w-full text-xs">
                 <thead>
                   <tr className="border-b text-left text-muted-foreground">
-                    <th className="py-2 pr-3">Title</th>
-                    <th className="py-2 pr-3">Arc</th>
-                    <th className="py-2 pr-3">Character</th>
-                    <th className="py-2 pr-3">Ep #</th>
-                    <th className="py-2 pr-3">Views</th>
-                    <th className="py-2 text-right">Completion</th>
+                    <th className="py-2 pr-3">Anime Title</th>
+                    <th className="py-2 pr-3">Episodes</th>
+                    <th className="py-2 pr-3">Favorites</th>
+                    <th className="py-2 pr-3">Source</th>
+                    <th className="py-2 text-right">Rating</th>
                   </tr>
                 </thead>
                 <tbody>
-                  {orgViews.map((w) => (
-                    <tr key={w.id} className="border-b last:border-0">
-                      <td className="py-2 pr-3 font-medium">{w.titleName}</td>
-                      <td className="py-2 pr-3">{w.arcName}</td>
-                      <td className="py-2 pr-3">{w.characterName}</td>
-                      <td className="py-2 pr-3">{w.episodeNumber}</td>
+                  {orgEngagement.map((e) => (
+                    <tr key={e.id} className="border-b last:border-0">
+                      <td className="py-2 pr-3 font-medium">{e.titleName}</td>
+                      <td className="py-2 pr-3">{e.episodeOrChapterCount}</td>
                       <td className="py-2 pr-3">
-                        {w.viewCount.toLocaleString()}
+                        {e.followsOrFavorites.toLocaleString()}
+                      </td>
+                      <td className="py-2 pr-3">
+                        <Badge variant="outline">{e.source || "live"}</Badge>
                       </td>
                       <td className="py-2 text-right font-semibold">
-                        {w.completionPct}%
+                        {e.rating}/10
                       </td>
                     </tr>
                   ))}

@@ -41,7 +41,7 @@ export default function OrganizationsPage() {
   const [pipelineStage, setPipelineStage] = useState(1);
   const [description, setDescription] = useState("");
 
-  const [adapterType, setAdapterType] = useState("sandbox");
+  const [adapterType, setAdapterType] = useState("custom_supabase");
   const [supabaseUrl, setSupabaseUrl] = useState("");
   const [apiKey, setApiKey] = useState("");
   const [writeEnabled, setWriteEnabled] = useState(false);
@@ -109,15 +109,27 @@ export default function OrganizationsPage() {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         action: "test_connector",
+        slug: editingOrg?.slug,
+        adapterType,
         supabaseUrl,
         apiKey: apiKey || undefined,
       }),
     });
     const data = await res.json();
     if (data.ok) {
-      setTestResult(
-        `Connected! Found ${data.productsFound} products, ${data.variantsFound} variants. Orders RLS accessible: ${data.ordersLiveAccessible ? "Yes" : "No (publishable key only)"}.`,
-      );
+      if (data.adapterType === "manga_supabase") {
+        setTestResult(
+          `Connected! Found ${data.productsFound} products, ${data.variantsFound} variants, ${data.seriesFound} series, ${data.chaptersFound} chapters. Orders RLS accessible: ${data.ordersLiveAccessible ? "Yes" : "No (publishable key only)"}.`,
+        );
+      } else if (data.adapterType === "anime_supabase") {
+        setTestResult(
+          `Connected! Found ${data.titlesFound} anime titles, ${data.episodesFound} episode(s), ${data.genresFound} genres. Subscriptions/Favorites RLS accessible: ${data.subscriptionsLiveAccessible || data.favoritesLiveAccessible ? "Yes" : "No (publishable key only)"}.`,
+        );
+      } else {
+        setTestResult(
+          `Connected! Found ${data.productsFound} products, ${data.variantsFound} variants. Orders RLS accessible: ${data.ordersLiveAccessible ? "Yes" : "No (publishable key only)"}.`,
+        );
+      }
     } else {
       setTestResult(`Connection failed: ${data.error || "Check URL/Key"}`);
     }
@@ -388,7 +400,9 @@ export default function OrganizationsPage() {
                     <option value="manga_supabase">
                       manga_supabase (Manga/LN Adapter)
                     </option>
-                    <option value="sandbox">sandbox (Seeded Staging Data)</option>
+                    <option value="custom_supabase">
+                      custom_supabase (Custom Supabase Endpoint)
+                    </option>
                   </select>
                 </div>
 

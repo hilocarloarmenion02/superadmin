@@ -216,6 +216,8 @@ export default function OlapExplorerPage() {
                 className="mt-1 w-full rounded-md border bg-background px-3 py-2 text-sm"
               >
                 <option value="all">All Quarters</option>
+                <option value="Q1">Q1</option>
+                <option value="Q2">Q2</option>
                 <option value="Q3">Q3</option>
                 <option value="Q4">Q4</option>
               </select>

@@ -53,7 +53,7 @@ export default function WarehousePage() {
             ETL Pipeline &amp; Central Data Warehouse
           </h1>
           <p className="text-sm text-muted-foreground">
-            Extract from federated Supabase &amp; Sandbox adapters → Cleanse →
+            Extract from all 3 department Supabase connectors → Cleanse →
             Transform (Star, Snowflake &amp; SCD Type 2) → Load into Galaxy Facts.
           </p>
         </div>
@@ -116,7 +116,8 @@ export default function WarehousePage() {
               Interactive Star, Snowflake, Galaxy &amp; SCD2 Schema Explorer
             </CardTitle>
             <CardDescription>
-              Live row counts and schema structure inside the Central Data Warehouse.
+              Live row counts and schema structure grounded strictly in the 3
+              department schemas.
             </CardDescription>
           </div>
           <div className="flex flex-wrap gap-1.5">
@@ -146,27 +147,27 @@ export default function WarehousePage() {
                 {[
                   {
                     name: "fact_sales",
-                    grain: "1 row / sale line",
-                    orgs: "Manga + Merch",
+                    grain: "1 row / order or payment request",
+                    orgs: "Manga + Anime + Merch",
                     dims: "dim_org, dim_user, dim_title, dim_product, dim_time",
                   },
                   {
-                    name: "fact_views",
-                    grain: "1 row / watch event",
-                    orgs: "Anime Streaming",
-                    dims: "dim_org, dim_user, dim_title, dim_arc, dim_character, dim_time",
-                  },
-                  {
                     name: "fact_subs",
-                    grain: "1 row / sub period",
-                    orgs: "Manga + Anime",
+                    grain: "1 row / subscription tier",
+                    orgs: "Anime Only",
                     dims: "dim_org, dim_user, dim_time",
                   },
                   {
                     name: "fact_inventory_snapshot",
                     grain: "1 row / product / day",
                     orgs: "Manga + Merch",
-                    dims: "dim_org, dim_product, dim_time",
+                    dims: "dim_org, dim_product, dim_supplier, dim_time",
+                  },
+                  {
+                    name: "fact_engagement",
+                    grain: "1 row / title engagement",
+                    orgs: "Manga + Anime",
+                    dims: "dim_org, dim_title, dim_category, dim_time",
                   },
                 ].map((f) => (
                   <div
@@ -196,8 +197,10 @@ export default function WarehousePage() {
                 <code>dim_organization</code> ({counts.dim_organization ?? 0}),{" "}
                 <code>dim_time</code> ({counts.dim_time ?? 0}),{" "}
                 <code>dim_user</code> ({counts.dim_user ?? 0}),{" "}
+                <code>dim_category</code> ({counts.dim_category ?? 0}),{" "}
                 <code>dim_title</code> ({counts.dim_title ?? 0}),{" "}
-                <code>dim_product</code> ({counts.dim_product ?? 0}).
+                <code>dim_product</code> ({counts.dim_product ?? 0}),{" "}
+                <code>dim_supplier</code> ({counts.dim_supplier ?? 0}).
               </div>
             </div>
           )}
@@ -248,42 +251,44 @@ export default function WarehousePage() {
           {schemaView === "snowflake" && (
             <div className="space-y-3 text-xs">
               <div className="rounded-lg border p-4 bg-muted/20 flex flex-col md:flex-row items-center justify-between gap-4">
-                <div className="rounded-md border bg-card p-3 min-w-[200px]">
-                  <div className="flex justify-between font-mono font-bold">
-                    <span>dim_title (Parent)</span>
-                    <Badge variant="outline">{counts.dim_title ?? 0}</Badge>
+                <div className="space-y-3 min-w-[220px]">
+                  <div className="rounded-md border bg-card p-3">
+                    <div className="flex justify-between font-mono font-bold">
+                      <span>dim_title (Parent)</span>
+                      <Badge variant="outline">{counts.dim_title ?? 0}</Badge>
+                    </div>
+                    <div className="text-[11px] text-muted-foreground mt-1">
+                      title_key (PK), title_slug, title_name, title_type
+                    </div>
                   </div>
-                  <div className="text-[11px] text-muted-foreground mt-1">
-                    title_key (PK), title_slug, title_name, title_type, status
+                  <div className="rounded-md border bg-card p-3">
+                    <div className="flex justify-between font-mono font-bold">
+                      <span>dim_category (Parent)</span>
+                      <Badge variant="outline">{counts.dim_category ?? 0}</Badge>
+                    </div>
+                    <div className="text-[11px] text-muted-foreground mt-1">
+                      category_key (PK), category_name, source_domain
+                    </div>
                   </div>
                 </div>
                 <GitBranch className="h-5 w-5 text-indigo-500 shrink-0" />
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 flex-1">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 flex-1">
                   <div className="rounded-md border bg-card p-3">
                     <div className="flex justify-between font-mono font-bold">
-                      <span>dim_arc</span>
-                      <Badge variant="outline">{counts.dim_arc ?? 0}</Badge>
-                    </div>
-                    <div className="text-[11px] text-muted-foreground mt-1">
-                      arc_key (PK), title_key (FK), arc_name, arc_number
-                    </div>
-                  </div>
-                  <div className="rounded-md border bg-card p-3">
-                    <div className="flex justify-between font-mono font-bold">
-                      <span>dim_character</span>
-                      <Badge variant="outline">{counts.dim_character ?? 0}</Badge>
-                    </div>
-                    <div className="text-[11px] text-muted-foreground mt-1">
-                      character_key (PK), title_key (FK), character_name
-                    </div>
-                  </div>
-                  <div className="rounded-md border bg-card p-3">
-                    <div className="flex justify-between font-mono font-bold">
-                      <span>dim_product</span>
+                      <span>dim_product (Child + SCD2)</span>
                       <Badge variant="outline">{counts.dim_product ?? 0}</Badge>
                     </div>
                     <div className="text-[11px] text-muted-foreground mt-1">
-                      product_key (PK), title_key (FK), category, unit_price
+                      product_key (PK), title_key (FK), category_key (FK), unit_price, is_current
+                    </div>
+                  </div>
+                  <div className="rounded-md border bg-card p-3">
+                    <div className="flex justify-between font-mono font-bold">
+                      <span>dim_supplier</span>
+                      <Badge variant="outline">{counts.dim_supplier ?? 0}</Badge>
+                    </div>
+                    <div className="text-[11px] text-muted-foreground mt-1">
+                      supplier_key (PK), org_key (FK), supplier_name, status
                     </div>
                   </div>
                 </div>
@@ -341,7 +346,7 @@ export default function WarehousePage() {
             ETL Data Quality &amp; Validation Logs
           </CardTitle>
           <CardDescription>
-            Topic 4 cleansing, SKU normalization, and RLS governance checks.
+            Topic 4 cleansing, currency normalization, and RLS governance checks.
           </CardDescription>
         </CardHeader>
         <CardContent>
@@ -404,10 +409,10 @@ export default function WarehousePage() {
               ["dim_organization", "Conformed org registry (ORG-A, ORG-B, ORG-C)"],
               ["dim_time", "Calendar hierarchy (date → month → quarter → year)"],
               ["dim_user", "Conformed customer accounts + RFM cluster"],
-              ["dim_title", "Snowflake Parent IP dimension"],
-              ["dim_arc", "Snowflake Child → references dim_title(title_key)"],
-              ["dim_character", "Snowflake Child → references dim_title(title_key)"],
-              ["dim_product", "SCD Type 2 (effective_from, effective_to, is_current)"],
+              ["dim_category", "Snowflake Parent (Manga categories, Anime genres, Merch categories)"],
+              ["dim_title", "Snowflake Parent IP dimension (Manga series, Anime titles, Merch series)"],
+              ["dim_product", "Snowflake Child (title_key, category_key) + SCD Type 2"],
+              ["dim_supplier", "Suppliers from Manga suppliers & Merch supplier_registry"],
             ].map(([name, desc]) => (
               <div
                 key={name}
@@ -432,10 +437,10 @@ export default function WarehousePage() {
           </CardHeader>
           <CardContent className="space-y-2 text-xs">
             {[
-              ["fact_sales", "Sales line grain (Manga + Merchandise)"],
-              ["fact_views", "Streaming episode watch events (Anime)"],
-              ["fact_subs", "Subscription MRR & active counts (Manga + Anime)"],
-              ["fact_inventory_snapshot", "Periodic variant/branch stock snapshot"],
+              ["fact_sales", "Orders & payment requests (Manga + Anime + Merchandise)"],
+              ["fact_subs", "Streaming subscription plans & MRR (Anime only)"],
+              ["fact_inventory_snapshot", "Periodic physical/print stock (Manga + Merchandise)"],
+              ["fact_engagement", "Series views/chapters/reviews (Manga) + ratings/episodes/favorites (Anime)"],
             ].map(([name, desc]) => (
               <div
                 key={name}

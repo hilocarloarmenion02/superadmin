@@ -15,7 +15,6 @@ import {
   CreditCard,
   Database,
   FileSpreadsheet,
-  FileText,
   Layers,
   LayoutDashboard,
   LogOut,
@@ -80,9 +79,8 @@ const NAV_GROUPS = [
     ],
   },
   {
-    label: "Governance & Docs",
+    label: "Governance",
     items: [
-      { href: "/docs", label: "ERD / DFD / Figma Spec", icon: FileText },
       { href: "/settings", label: "Profile & Settings", icon: Settings },
       { href: "/logout", label: "Logout", icon: LogOut },
     ],

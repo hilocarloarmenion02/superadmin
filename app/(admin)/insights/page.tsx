@@ -74,7 +74,12 @@ export default function InsightsPage() {
           </CardDescription>
         </CardHeader>
         <CardContent className="space-y-3">
-          {snapshot.decisions.map((dec) => (
+          {snapshot.decisions.length === 0 ? (
+            <p className="text-xs text-muted-foreground">
+              No persisted prescriptive decisions recorded in <code>prescriptive_decisions</code> yet.
+            </p>
+          ) : (
+            snapshot.decisions.map((dec) => (
             <div
               key={dec.id}
               className="rounded-lg border p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4"
@@ -133,7 +138,8 @@ export default function InsightsPage() {
                 </Button>
               </div>
             </div>
-          ))}
+            ))
+          )}
         </CardContent>
       </Card>
 
@@ -171,10 +177,16 @@ export default function InsightsPage() {
             </CardDescription>
           </CardHeader>
           <CardContent>
-            <ForecastLineChartSvg
-              points={snapshot.mining.forecast}
-              valueFormatter={(v) => money(v)}
-            />
+            {snapshot.mining.forecast.length === 0 ? (
+              <div className="h-44 flex items-center justify-center rounded-md border border-dashed text-xs text-muted-foreground">
+                No live transactions or subscription revenue available yet to compute a forecast.
+              </div>
+            ) : (
+              <ForecastLineChartSvg
+                points={snapshot.mining.forecast}
+                valueFormatter={(v) => money(v)}
+              />
+            )}
           </CardContent>
         </Card>
       </div>
@@ -191,36 +203,42 @@ export default function InsightsPage() {
           </CardDescription>
         </CardHeader>
         <CardContent>
-          <div className="overflow-x-auto">
-            <table className="w-full text-xs">
-              <thead>
-                <tr className="border-b text-left text-muted-foreground">
-                  <th className="py-2 pr-3">Antecedent (If)</th>
-                  <th className="py-2 pr-3">Consequent (Then)</th>
-                  <th className="py-2 pr-3">Support</th>
-                  <th className="py-2 pr-3">Confidence</th>
-                  <th className="py-2 pr-3">Lift</th>
-                  <th className="py-2">Business Insight</th>
-                </tr>
-              </thead>
-              <tbody>
-                {snapshot.mining.associationRules.map((r, i) => (
-                  <tr key={i} className="border-b last:border-0">
-                    <td className="py-2.5 pr-3 font-medium">{r.antecedent}</td>
-                    <td className="py-2.5 pr-3 font-medium">{r.consequent}</td>
-                    <td className="py-2.5 pr-3 font-mono">{r.supportPct}%</td>
-                    <td className="py-2.5 pr-3 font-mono">
-                      {r.confidencePct}%
-                    </td>
-                    <td className="py-2.5 pr-3 font-mono font-bold text-emerald-600 dark:text-emerald-400">
-                      {r.lift}x
-                    </td>
-                    <td className="py-2.5 text-muted-foreground">{r.insight}</td>
+          {snapshot.mining.associationRules.length === 0 ? (
+            <p className="text-xs text-muted-foreground">
+              No cross-organization co-occurrence rules computed yet (requires live customer transactions across multiple organizations).
+            </p>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full text-xs">
+                <thead>
+                  <tr className="border-b text-left text-muted-foreground">
+                    <th className="py-2 pr-3">Antecedent (If)</th>
+                    <th className="py-2 pr-3">Consequent (Then)</th>
+                    <th className="py-2 pr-3">Support</th>
+                    <th className="py-2 pr-3">Confidence</th>
+                    <th className="py-2 pr-3">Lift</th>
+                    <th className="py-2">Business Insight</th>
                   </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+                </thead>
+                <tbody>
+                  {snapshot.mining.associationRules.map((r, i) => (
+                    <tr key={i} className="border-b last:border-0">
+                      <td className="py-2.5 pr-3 font-medium">{r.antecedent}</td>
+                      <td className="py-2.5 pr-3 font-medium">{r.consequent}</td>
+                      <td className="py-2.5 pr-3 font-mono">{r.supportPct}%</td>
+                      <td className="py-2.5 pr-3 font-mono">
+                        {r.confidencePct}%
+                      </td>
+                      <td className="py-2.5 pr-3 font-mono font-bold text-emerald-600 dark:text-emerald-400">
+                        {r.lift}x
+                      </td>
+                      <td className="py-2.5 text-muted-foreground">{r.insight}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
         </CardContent>
       </Card>
     </div>

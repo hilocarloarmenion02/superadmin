@@ -135,8 +135,7 @@ export async function extractMerchandiseLive(
           ruleName: "CONNECTOR_CREDENTIALS_CHECK",
           affectedTable: "org_connectors",
           recordsAffected: 0,
-          message:
-            "Merchandise Supabase URL or key missing; using sandbox fallback data.",
+          message: "Merchandise Supabase URL or key missing.",
           createdAt: now,
         },
       ],

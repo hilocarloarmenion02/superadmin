@@ -1,6 +1,8 @@
 import { recordAuditLog, requireAuthenticatedOperator } from "@/lib/audit";
-import { encryptSecret, maskSecret } from "@/lib/crypto";
+import { extractAnimeLive } from "@/lib/connectors/anime";
+import { extractMangaLive } from "@/lib/connectors/manga";
 import { extractMerchandiseLive } from "@/lib/connectors/merchandise";
+import { encryptSecret, maskSecret } from "@/lib/crypto";
 import { NextResponse } from "next/server";
 
 export async function POST(request: Request) {
@@ -26,12 +28,54 @@ export async function POST(request: Request) {
   };
 
   if (body.action === "test_connector") {
+    if (
+      body.adapterType === "manga_supabase" ||
+      (!body.adapterType && body.slug === "manga")
+    ) {
+      const testResult = await extractMangaLive(
+        body.supabaseUrl || process.env.MANGA_SUPABASE_URL,
+        body.apiKey || process.env.MANGA_SUPABASE_KEY,
+      );
+      return NextResponse.json({
+        ok: testResult.connected,
+        adapterType: "manga_supabase",
+        productsFound: testResult.products.length,
+        variantsFound: testResult.variants.length,
+        seriesFound: testResult.seriesCount,
+        chaptersFound: testResult.chaptersCount,
+        ordersLiveAccessible: testResult.ordersLiveAccessible,
+        error: testResult.error ?? null,
+      });
+    }
+
+    if (
+      body.adapterType === "anime_supabase" ||
+      (!body.adapterType && body.slug === "anime")
+    ) {
+      const testResult = await extractAnimeLive(
+        body.supabaseUrl || process.env.ANIME_SUPABASE_URL,
+        body.apiKey || process.env.ANIME_SUPABASE_KEY,
+      );
+      return NextResponse.json({
+        ok: testResult.connected,
+        adapterType: "anime_supabase",
+        titlesFound: testResult.titles.length,
+        episodesFound: testResult.episodes.length,
+        genresFound: testResult.genres.length,
+        productsFound: testResult.products.length,
+        subscriptionsLiveAccessible: testResult.subscriptionsLiveAccessible,
+        favoritesLiveAccessible: testResult.favoritesLiveAccessible,
+        error: testResult.error ?? null,
+      });
+    }
+
     const testResult = await extractMerchandiseLive(
       body.supabaseUrl || process.env.MERCH_SUPABASE_URL,
       body.apiKey || process.env.MERCH_SUPABASE_KEY,
     );
     return NextResponse.json({
       ok: testResult.connected,
+      adapterType: "merch_supabase",
       productsFound: testResult.products.length,
       variantsFound: testResult.variants.length,
       ordersLiveAccessible: testResult.ordersLiveAccessible,
@@ -104,7 +148,7 @@ export async function POST(request: Request) {
     await supabase.from("org_connectors").upsert(
       {
         organization_id: orgRow.id,
-        adapter_type: body.adapterType || "sandbox",
+        adapter_type: body.adapterType || "custom_supabase",
         supabase_url: body.supabaseUrl || null,
         write_enabled: Boolean(body.writeEnabled),
         updated_at: new Date().toISOString(),
@@ -126,7 +170,7 @@ export async function POST(request: Request) {
   if (body.action === "update_connector" && body.id) {
     const updatePayload: Record<string, unknown> = {
       organization_id: body.id,
-      adapter_type: body.adapterType || "sandbox",
+      adapter_type: body.adapterType || "custom_supabase",
       supabase_url: body.supabaseUrl || null,
       write_enabled: Boolean(body.writeEnabled),
       field_mapping: body.fieldMapping ?? {},

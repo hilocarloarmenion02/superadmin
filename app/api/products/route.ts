@@ -1,7 +1,24 @@
 import { recordAuditLog, requireAuthenticatedOperator } from "@/lib/audit";
+import { writeAnimeTitleThroughProxy } from "@/lib/connectors/anime";
+import { writeMangaProductThroughProxy } from "@/lib/connectors/manga";
 import { writeMerchProductThroughProxy } from "@/lib/connectors/merchandise";
 import { decryptSecret } from "@/lib/crypto";
 import { NextResponse } from "next/server";
+
+const ENV_FALLBACKS: Record<string, { url?: string; key?: string }> = {
+  manga: {
+    url: process.env.MANGA_SUPABASE_URL,
+    key: process.env.MANGA_SUPABASE_KEY,
+  },
+  anime: {
+    url: process.env.ANIME_SUPABASE_URL,
+    key: process.env.ANIME_SUPABASE_KEY,
+  },
+  merchandise: {
+    url: process.env.MERCH_SUPABASE_URL,
+    key: process.env.MERCH_SUPABASE_KEY,
+  },
+};
 
 export async function POST(request: Request) {
   const { supabase, errorResponse } = await requireAuthenticatedOperator();
@@ -20,6 +37,9 @@ export async function POST(request: Request) {
     stockQty: number;
     isActive: boolean;
     description?: string;
+    releaseYear?: number | null;
+    rating?: number | null;
+    featured?: boolean;
   };
 
   if (!body.name || !body.orgSlug) {
@@ -41,11 +61,11 @@ export async function POST(request: Request) {
   let writeThroughMessage = "Saved to Superadmin Staging & DW";
 
   // Check if write-through proxy is enabled for this organization
-  if (body.orgSlug === "merchandise") {
+  if (body.orgSlug in ENV_FALLBACKS) {
     const { data: orgRow } = await supabase
       .from("organizations")
       .select("id, org_connectors(supabase_url, encrypted_api_key, write_enabled)")
-      .eq("slug", "merchandise")
+      .eq("slug", body.orgSlug)
       .maybeSingle();
 
     const connRaw = Array.isArray(orgRow?.org_connectors)
@@ -53,22 +73,20 @@ export async function POST(request: Request) {
       : orgRow?.org_connectors;
 
     if (connRaw?.write_enabled) {
-      const targetUrl =
-        connRaw.supabase_url || process.env.MERCH_SUPABASE_URL || "";
-      let targetKey = process.env.MERCH_SUPABASE_KEY || "";
+      const envFallback = ENV_FALLBACKS[body.orgSlug];
+      const targetUrl = connRaw.supabase_url || envFallback?.url || "";
+      let targetKey = envFallback?.key || "";
       if (connRaw.encrypted_api_key) {
         try {
           targetKey = decryptSecret(connRaw.encrypted_api_key);
         } catch {
-          // fallback
+          // fallback to env key
         }
       }
       if (targetUrl && targetKey) {
-        const res = await writeMerchProductThroughProxy(
-          targetUrl,
-          targetKey,
-          body.mode,
-          {
+        let res: { ok: boolean; status: number } = { ok: false, status: 0 };
+        if (body.orgSlug === "merchandise") {
+          res = await writeMerchProductThroughProxy(targetUrl, targetKey, body.mode, {
             externalId: body.externalId,
             name: body.name,
             slug,
@@ -78,12 +96,35 @@ export async function POST(request: Request) {
             sku: body.sku,
             is_active: body.isActive,
             description: body.description,
-          },
-        );
+          });
+        } else if (body.orgSlug === "manga") {
+          res = await writeMangaProductThroughProxy(targetUrl, targetKey, body.mode, {
+            externalId: body.externalId,
+            title: body.name,
+            slug,
+            sku: body.sku,
+            genre: body.category || undefined,
+            format: body.formatOrSize || "Manga",
+            synopsis: body.description,
+            priceUsd: Number(body.priceUsd || 0),
+            stock: Number(body.stockQty || 0),
+            isActive: body.isActive ?? true,
+          });
+        } else if (body.orgSlug === "anime") {
+          res = await writeAnimeTitleThroughProxy(targetUrl, targetKey, body.mode, {
+            externalId: body.externalId,
+            title: body.name,
+            slug,
+            synopsis: body.description || null,
+            releaseYear: body.releaseYear ?? null,
+            rating: body.rating ?? null,
+            featured: body.featured,
+          });
+        }
+
         if (res.ok) {
           writeThroughApplied = true;
-          writeThroughMessage =
-            "Write-Through Proxy applied directly to Merchandise Supabase & synced to Staging";
+          writeThroughMessage = `Write-Through Proxy applied directly to ${body.orgSlug} Supabase & synced to Staging`;
         } else {
           writeThroughMessage = `Write-Through blocked by remote RLS (${res.status}); saved to Superadmin Staging instead`;
         }

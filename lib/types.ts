@@ -29,8 +29,7 @@ export interface OrganizationRecord {
       | "merch_supabase"
       | "anime_supabase"
       | "manga_supabase"
-      | "custom_supabase"
-      | "sandbox";
+      | "custom_supabase";
     supabaseUrl: string | null;
     keyHint: string;
     hasKey: boolean;
@@ -57,7 +56,7 @@ export interface UnifiedProduct {
   reservedQty: number;
   reorderThreshold: number;
   isActive: boolean;
-  source: "live_supabase" | "sandbox";
+  source: "live_supabase" | "staging";
   updatedAt: string;
   raw?: Record<string, unknown>;
 }
@@ -93,7 +92,7 @@ export interface UnifiedTransaction {
   paymentStatus: "paid" | "pending" | "refunded" | "failed";
   txStatus: "completed" | "processing" | "shipped" | "cancelled";
   txDate: string;
-  source: "live_supabase" | "sandbox";
+  source: "live_supabase" | "staging";
 }
 
 export interface UnifiedCustomer {
@@ -109,30 +108,29 @@ export interface UnifiedCustomer {
   rfmSegment: "Champions" | "Loyal" | "Potential" | "At-Risk";
 }
 
-export interface WatchFactRecord {
+export interface EngagementFactRecord {
   id: string;
-  orgSlug: "anime";
-  userId: string;
+  orgSlug: "manga" | "anime";
   titleSlug: string;
   titleName: string;
-  arcName: string;
-  characterName: string;
-  episodeNumber: number;
-  viewCount: number;
-  watchDurationMins: number;
-  completionPct: number;
-  watchedAt: string;
+  viewsCount: number;
+  followsOrFavorites: number;
+  episodeOrChapterCount: number;
+  rating: number;
+  recordedAt: string;
+  source?: "live_supabase" | "staging";
 }
 
 export interface SubscriptionFactRecord {
   id: string;
-  orgSlug: "manga" | "anime";
+  orgSlug: "anime";
   userId: string;
   subscriptionType: string;
   subscriptionCount: number;
   activeCount: number;
   mrrUsd: number;
   startedAt: string;
+  source?: "live_supabase" | "staging";
 }
 
 export interface EtlQualityLog {
@@ -244,7 +242,7 @@ export interface LoxadaWorkspaceSnapshot {
   variants: UnifiedVariant[];
   transactions: UnifiedTransaction[];
   customers: UnifiedCustomer[];
-  watchFacts: WatchFactRecord[];
+  engagementFacts: EngagementFactRecord[];
   subscriptionFacts: SubscriptionFactRecord[];
   etlRuns: EtlRunRecord[];
   auditLogs: AuditLogRecord[];

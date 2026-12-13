@@ -1,8 +1,4 @@
 import {
-  DEFAULT_ASSOCIATION_RULES,
-  DEFAULT_FORECAST,
-} from "@/lib/connectors/sandbox";
-import {
   AssociationRule,
   ForecastPoint,
   SubscriptionFactRecord,
@@ -62,8 +58,8 @@ export function computeSalesForecast(
   }
 
   const keys = Array.from(monthly.keys()).sort();
-  if (keys.length < 3) {
-    return DEFAULT_FORECAST;
+  if (keys.length === 0) {
+    return [];
   }
 
   const points = keys.map((k, idx) => ({
@@ -150,9 +146,8 @@ export function computeAssociationRules(
         lift: Number(Math.max(lift, 1.05).toFixed(2)),
         insight: `${mangaAndMerch} of ${mangaOnly} Manga readers also purchased physical merchandise in the central warehouse.`,
       },
-      ...DEFAULT_ASSOCIATION_RULES.slice(0, 2),
     ];
   }
 
-  return DEFAULT_ASSOCIATION_RULES;
+  return [];
 }
