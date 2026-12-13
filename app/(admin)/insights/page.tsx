@@ -53,30 +53,28 @@ export default function InsightsPage() {
     <div className="space-y-6">
       <div>
         <h1 className="text-2xl font-bold tracking-tight">
-          Data Mining &amp; Prescriptive BI
+          Forecasts &amp; Insights
         </h1>
         <p className="text-sm text-muted-foreground">
-          RFM Customer Clustering, Cross-Org IP Association Rules, Regression
-          Forecasting, and Executive Decision Aids (Topic 7).
+          Customer value segments, cross-business buying patterns, revenue outlook, and recommended next steps.
         </p>
       </div>
 
-      {/* Prescriptive Decisions */}
+      {/* Recommended Actions */}
       <Card>
         <CardHeader>
           <CardTitle className="text-base flex items-center gap-2">
             <Sparkles className="h-4 w-4 text-indigo-500" />
-            Prescriptive Executive Recommendations
+            Recommended Actions
           </CardTitle>
           <CardDescription>
-            Decisions are recorded in the Central Control Plane with audit trail
-            (never mutating department OLTP tables automatically).
+            Approved actions are saved to your team log without modifying live store catalogs automatically.
           </CardDescription>
         </CardHeader>
         <CardContent className="space-y-3">
           {snapshot.decisions.length === 0 ? (
             <p className="text-xs text-muted-foreground">
-              No persisted prescriptive decisions recorded in <code>prescriptive_decisions</code> yet.
+              No recommended actions recorded yet.
             </p>
           ) : (
             snapshot.decisions.map((dec) => (
@@ -148,10 +146,10 @@ export default function InsightsPage() {
         <Card>
           <CardHeader>
             <CardTitle className="text-base">
-              Customer Clustering (RFM Segmentation)
+              Customer Value Segments
             </CardTitle>
             <CardDescription>
-              Grouped by Recency, Frequency, and Monetary lifetime value.
+              Grouped by how recently, how often, and how much customers spend.
             </CardDescription>
           </CardHeader>
           <CardContent className="space-y-4">
@@ -170,10 +168,10 @@ export default function InsightsPage() {
         <Card>
           <CardHeader>
             <CardTitle className="text-base">
-              Linear Regression Revenue Forecast
+              3-Month Revenue Outlook
             </CardTitle>
             <CardDescription>
-              Actuals vs OLS trend projection with ±8%/step confidence interval.
+              Recent monthly revenue compared with projected 3-month range.
             </CardDescription>
           </CardHeader>
           <CardContent>
@@ -191,33 +189,32 @@ export default function InsightsPage() {
         </Card>
       </div>
 
-      {/* Association Rules */}
+      {/* Cross-Business Buying Patterns */}
       <Card>
         <CardHeader>
           <CardTitle className="text-base">
-            Cross-Org IP Association Rules (Market Basket Analysis)
+            Cross-Business Buying Patterns
           </CardTitle>
           <CardDescription>
-            Measures how Manga &amp; Anime engagement lifts Merchandise
-            conversions.
+            Shows how Manga &amp; Anime fans overlap with Merchandise purchases.
           </CardDescription>
         </CardHeader>
         <CardContent>
           {snapshot.mining.associationRules.length === 0 ? (
             <p className="text-xs text-muted-foreground">
-              No cross-organization co-occurrence rules computed yet (requires live customer transactions across multiple organizations).
+              No cross-business buying patterns detected yet (requires customer order history across multiple businesses).
             </p>
           ) : (
             <div className="overflow-x-auto">
               <table className="w-full text-xs">
                 <thead>
                   <tr className="border-b text-left text-muted-foreground">
-                    <th className="py-2 pr-3">Antecedent (If)</th>
-                    <th className="py-2 pr-3">Consequent (Then)</th>
-                    <th className="py-2 pr-3">Support</th>
-                    <th className="py-2 pr-3">Confidence</th>
-                    <th className="py-2 pr-3">Lift</th>
-                    <th className="py-2">Business Insight</th>
+                    <th className="py-2 pr-3">When Customers Buy...</th>
+                    <th className="py-2 pr-3">They Also Buy...</th>
+                    <th className="py-2 pr-3">Reach</th>
+                    <th className="py-2 pr-3">Likelihood</th>
+                    <th className="py-2 pr-3">Strength</th>
+                    <th className="py-2">Summary</th>
                   </tr>
                 </thead>
                 <tbody>

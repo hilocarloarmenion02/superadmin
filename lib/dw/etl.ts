@@ -122,6 +122,7 @@ export async function runLoxadaEtlPipeline(
 
   const allCustomers: UnifiedCustomer[] = [
     ...mangaResult.customers,
+    ...animeResult.customers,
     ...merchResult.customers,
   ];
 
@@ -190,6 +191,18 @@ export async function runLoxadaEtlPipeline(
       const supabase = await createClient();
       const { data: userData } = await supabase.auth.getUser();
 
+      const upsertInChunks = async (
+        table: string,
+        rows: Record<string, unknown>[],
+        onConflict: string,
+      ) => {
+        for (let i = 0; i < rows.length; i += 500) {
+          await supabase
+            .from(table)
+            .upsert(rows.slice(i, i + 500) as never[], { onConflict });
+        }
+      };
+
       if (products.length > 0) {
         await supabase.from("stg_products").upsert(
           products.map((p) => ({
@@ -213,7 +226,8 @@ export async function runLoxadaEtlPipeline(
       }
 
       if (transactions.length > 0) {
-        await supabase.from("stg_transactions").upsert(
+        await upsertInChunks(
+          "stg_transactions",
           transactions.map((tx) => ({
             organization_slug: tx.orgSlug,
             external_tx_id: tx.externalTxId,
@@ -233,7 +247,7 @@ export async function runLoxadaEtlPipeline(
             tx_date: tx.txDate,
             extracted_at: startedAt,
           })),
-          { onConflict: "organization_slug,external_tx_id" },
+          "organization_slug,external_tx_id",
         );
       }
 
@@ -302,7 +316,8 @@ export async function runLoxadaEtlPipeline(
 
       // 3d. dim_user
       if (allCustomers.length > 0) {
-        await supabase.from("dim_user").upsert(
+        await upsertInChunks(
+          "dim_user",
           allCustomers.map((cust) => ({
             external_user_id: cust.id,
             user_name: cust.name,
@@ -312,7 +327,7 @@ export async function runLoxadaEtlPipeline(
             primary_org_slug: cust.primaryOrgSlug,
             rfm_segment: cust.rfmSegment,
           })),
-          { onConflict: "external_user_id" },
+          "external_user_id",
         );
       }
 
@@ -501,9 +516,7 @@ export async function runLoxadaEtlPipeline(
         .filter((r): r is NonNullable<typeof r> => r !== null);
 
       if (factSalesRows.length > 0) {
-        await supabase
-          .from("fact_sales")
-          .upsert(factSalesRows, { onConflict: "source_tx_key" });
+        await upsertInChunks("fact_sales", factSalesRows, "source_tx_key");
       }
 
       // 3i. fact_subs (Anime only)

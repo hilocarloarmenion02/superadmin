@@ -87,11 +87,10 @@ export default function InventoryPage() {
     <div className="space-y-6">
       <div>
         <h1 className="text-2xl font-bold tracking-tight">
-          Inventory &amp; Resource Monitor
+          Inventory &amp; Stock
         </h1>
         <p className="text-sm text-muted-foreground">
-          Live variant stock from Merchandise <code>product_variants</code> +
-          Manga print branch stock feeding <code>fact_inventory_snapshot</code>.
+          Physical stock levels and size availability across Manga Print and Merchandise.
         </p>
       </div>
 
@@ -218,11 +217,10 @@ export default function InventoryPage() {
       <Card>
         <CardHeader>
           <CardTitle className="text-base">
-            Live Size / Branch Variants ({snapshot.variants.length})
+            Size &amp; Edition Variants ({snapshot.variants.length})
           </CardTitle>
           <CardDescription>
-            Granular variant stock pulled directly from Merchandise{" "}
-            <code>product_variants</code> and Manga branches.
+            Stock breakdown per size or edition across Merchandise and Manga print editions.
           </CardDescription>
         </CardHeader>
         <CardContent>

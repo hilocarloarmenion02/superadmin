@@ -2,6 +2,7 @@ import {
   EngagementFactRecord,
   EtlQualityLog,
   SubscriptionFactRecord,
+  UnifiedCustomer,
   UnifiedProduct,
   UnifiedTransaction,
 } from "@/lib/types";
@@ -40,7 +41,7 @@ export interface AnimeGenreJoinRow {
 }
 
 export interface AnimeSubscriptionRow {
-  id: string;
+  id: string | number;
   user_id: string;
   plan?: string | null;
   status?: string | null;
@@ -49,7 +50,7 @@ export interface AnimeSubscriptionRow {
 }
 
 export interface AnimePaymentRequestRow {
-  id: string;
+  id: string | number;
   user_id: string;
   plan?: string | null;
   amount?: number | string | null;
@@ -61,7 +62,7 @@ export interface AnimePaymentRequestRow {
 
 export interface AnimeFavoriteRow {
   user_id: string;
-  anime_id: number;
+  anime_id: string | number;
   created_at: string;
 }
 
@@ -74,6 +75,7 @@ export interface AnimeExtractionResult {
   engagementFacts: EngagementFactRecord[];
   subscriptionFacts: SubscriptionFactRecord[];
   transactions: UnifiedTransaction[];
+  customers: UnifiedCustomer[];
   subscriptionsLiveAccessible: boolean;
   paymentRequestsLiveAccessible: boolean;
   favoritesLiveAccessible: boolean;
@@ -132,6 +134,7 @@ export async function extractAnimeLive(
       engagementFacts: [],
       subscriptionFacts: [],
       transactions: [],
+      customers: [],
       subscriptionsLiveAccessible: false,
       paymentRequestsLiveAccessible: false,
       favoritesLiveAccessible: false,
@@ -184,6 +187,7 @@ export async function extractAnimeLive(
       engagementFacts: [],
       subscriptionFacts: [],
       transactions: [],
+      customers: [],
       subscriptionsLiveAccessible: false,
       paymentRequestsLiveAccessible: false,
       favoritesLiveAccessible: false,
@@ -351,7 +355,10 @@ export async function extractAnimeLive(
   const favCountByAnime = new Map<number, number>();
   if (favoritesLiveAccessible && favsRes.data) {
     for (const f of favsRes.data) {
-      favCountByAnime.set(f.anime_id, (favCountByAnime.get(f.anime_id) ?? 0) + 1);
+      const aid = Number(f.anime_id);
+      if (Number.isFinite(aid)) {
+        favCountByAnime.set(aid, (favCountByAnime.get(aid) ?? 0) + 1);
+      }
     }
     qualityLogs.push({
       id: "dq-anime-favorites-ok",
@@ -423,6 +430,14 @@ export async function extractAnimeLive(
       planGroups.set(planName, existing);
     }
 
+    const animePlanPricePhp = (plan: string) => {
+      const norm = plan.toLowerCase();
+      if (norm === "free") return 0;
+      if (norm === "premium") return 199;
+      if (norm === "standard") return 99;
+      return 99;
+    };
+
     subscriptionFacts = Array.from(planGroups.entries()).map(
       ([planName, stats], idx) => ({
         id: `anime-sub-live-${idx + 1}`,
@@ -431,7 +446,9 @@ export async function extractAnimeLive(
         subscriptionType: planName,
         subscriptionCount: stats.total,
         activeCount: stats.active,
-        mrrUsd: Number((stats.active * 9.99).toFixed(2)),
+        mrrUsd: Number(
+          ((stats.active * animePlanPricePhp(planName)) / 58).toFixed(2),
+        ),
         startedAt: stats.latestAt,
         source: "live_supabase",
       }),
@@ -466,7 +483,12 @@ export async function extractAnimeLive(
 
   if (paymentRequestsLiveAccessible && payReqRes.data) {
     transactions = payReqRes.data.map((pr) => {
-      const amount = Number(pr.amount ?? 0);
+      const rawAmt = Number(pr.amount ?? 0);
+      const amtUsd = !Number.isFinite(rawAmt) || rawAmt <= 0
+        ? 0
+        : rawAmt >= 40
+          ? Number((rawAmt / 58).toFixed(2))
+          : Number(rawAmt.toFixed(2));
       const normStatus = (pr.status || "").toLowerCase();
       const paymentStatus: UnifiedTransaction["paymentStatus"] =
         normStatus === "approved" || normStatus === "paid"
@@ -480,10 +502,11 @@ export async function extractAnimeLive(
           : normStatus === "rejected" || normStatus === "cancelled"
             ? "cancelled"
             : "processing";
+      const prIdStr = String(pr.id);
 
       return {
-        id: pr.id,
-        externalTxId: pr.reference_number || `ANM-PR-${pr.id.slice(0, 8)}`,
+        id: `anime-pr-${prIdStr}`,
+        externalTxId: pr.reference_number || `ANM-PR-${prIdStr.slice(0, 8)}`,
         orgSlug: "anime",
         orgName: "Anime",
         customerId: pr.user_id,
@@ -492,8 +515,8 @@ export async function extractAnimeLive(
         titleName: pr.plan || "Anime Subscription",
         productName: `Anime Plan: ${pr.plan || "Premium"}`,
         quantity: 1,
-        unitPriceUsd: Number.isFinite(amount) ? amount : 0,
-        totalAmountUsd: Number.isFinite(amount) ? amount : 0,
+        unitPriceUsd: amtUsd,
+        totalAmountUsd: amtUsd,
         paymentMethod: pr.payment_method || "gcash",
         paymentStatus,
         txStatus,
@@ -527,6 +550,40 @@ export async function extractAnimeLive(
     });
   }
 
+  // Synthesize customer cohorts from subscriptions & payment_requests (Anime has no profiles table)
+  const customers: UnifiedCustomer[] = [];
+  const subByUser = new Map<string, AnimeSubscriptionRow>();
+  if (subsRes.ok && subsRes.data) {
+    for (const s of subsRes.data) subByUser.set(s.user_id, s);
+  }
+  const txByUser = new Map<string, UnifiedTransaction[]>();
+  for (const tx of transactions) {
+    const arr = txByUser.get(tx.customerId) ?? [];
+    arr.push(tx);
+    txByUser.set(tx.customerId, arr);
+  }
+  const animeUserIds = new Set([...subByUser.keys(), ...txByUser.keys()]);
+  for (const uid of animeUserIds) {
+    const sub = subByUser.get(uid);
+    const uTx = txByUser.get(uid) ?? [];
+    const spent = uTx
+      .filter((t) => t.paymentStatus === "paid")
+      .reduce((s, t) => s + t.totalAmountUsd, 0);
+    customers.push({
+      id: uid,
+      name: `Anime Subscriber ${uid.slice(0, 8)}`,
+      email: `${uid.slice(0, 8)}@anime.loxada.com`,
+      primaryOrgSlug: "anime",
+      accountType: sub?.plan || "subscriber",
+      accountStatus: sub?.status === "cancelled" ? "suspended" : "active",
+      totalOrders: uTx.length,
+      totalSpentUsd: Number(spent.toFixed(2)),
+      lastActivityAt: uTx[0]?.txDate || sub?.created_at || now,
+      rfmSegment:
+        spent > 40 ? "Champions" : spent > 15 ? "Loyal" : "Potential",
+    });
+  }
+
   return {
     connected: true,
     titles,
@@ -536,6 +593,7 @@ export async function extractAnimeLive(
     engagementFacts,
     subscriptionFacts,
     transactions,
+    customers,
     subscriptionsLiveAccessible,
     paymentRequestsLiveAccessible,
     favoritesLiveAccessible,

@@ -39,11 +39,10 @@ export default function ProductsPage() {
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="text-2xl font-bold tracking-tight">
-            Multi-Org Product Management
+            Catalog &amp; Titles
           </h1>
           <p className="text-sm text-muted-foreground">
-            Unified catalog across Manga &amp; Light Novel, Anime Streaming, and
-            live Merchandise (LOXADA ACM).
+            All products and streaming titles across Manga &amp; Light Novel, Anime, and Merchandise.
           </p>
         </div>
         <Link href="/products/new">
@@ -131,7 +130,7 @@ export default function ProductsPage() {
                           }
                           className="text-[10px]"
                         >
-                          {p.source === "live_supabase" ? "Live DB" : "Staging"}
+                          {p.source === "live_supabase" ? "Synced" : "Pending Sync"}
                         </Badge>
                       </td>
                       <td className="py-2.5 pr-3 font-medium">

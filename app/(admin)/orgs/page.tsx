@@ -167,11 +167,10 @@ export default function OrganizationsPage() {
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="text-2xl font-bold tracking-tight">
-            Organization Selection &amp; Connectors
+            Business Units &amp; Connections
           </h1>
           <p className="text-sm text-muted-foreground">
-            Manage the three Loxada organizations, toggle active status, and
-            configure AES-256 encrypted Supabase connectors.
+            Manage your three Loxada businesses, toggle active status, and configure encrypted database connections.
           </p>
         </div>
         <Button onClick={() => setCreating(true)} className="gap-1.5">

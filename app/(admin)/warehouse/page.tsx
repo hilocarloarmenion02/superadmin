@@ -49,11 +49,16 @@ export default function WarehousePage() {
     <div className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
+          <div className="mb-1.5">
+            <Badge variant="secondary" className="text-[10px]">
+              System &amp; Data Engineering Console
+            </Badge>
+          </div>
           <h1 className="text-2xl font-bold tracking-tight">
             ETL Pipeline &amp; Central Data Warehouse
           </h1>
           <p className="text-sm text-muted-foreground">
-            Extract from all 3 department Supabase connectors → Cleanse →
+            Technical workspace: extract from all 3 department Supabase connectors → Cleanse →
             Transform (Star, Snowflake &amp; SCD Type 2) → Load into Galaxy Facts.
           </p>
         </div>

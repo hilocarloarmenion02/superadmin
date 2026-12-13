@@ -69,21 +69,21 @@ export default function AdminDashboardPage() {
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="text-2xl font-bold tracking-tight">
-            Executive Dashboard
+            Company Overview
           </h1>
           <p className="text-sm text-muted-foreground">
-            Consolidated Multi-Organization Product &amp; Central Data Warehouse
-            overview for {snapshot.settings.companyName}.
+            Consolidated sales, subscriptions, inventory, and catalog performance for{" "}
+            {snapshot.settings.companyName}.
           </p>
         </div>
         <div className="flex items-center gap-2">
           <Link href="/olap">
             <Button variant="outline" size="sm">
-              Open OLAP Cube
+              Sales Breakdown
             </Button>
           </Link>
           <Link href="/reports">
-            <Button size="sm">View BI Reports</Button>
+            <Button size="sm">View Reports</Button>
           </Link>
         </div>
       </div>
@@ -92,7 +92,7 @@ export default function AdminDashboardPage() {
       <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
         <Card>
           <CardHeader className="pb-2 flex flex-row items-center justify-between">
-            <CardDescription>Consolidated DW Revenue</CardDescription>
+            <CardDescription>Total Revenue</CardDescription>
             <DollarSign className="h-4 w-4 text-emerald-500" />
           </CardHeader>
           <CardContent>
@@ -100,7 +100,7 @@ export default function AdminDashboardPage() {
               {money(summary.combinedRevenueUsd)}
             </div>
             <p className="text-xs text-muted-foreground mt-1">
-              Sales {money(summary.salesRevUsd)} + Anime Subs{" "}
+              Store sales {money(summary.salesRevUsd)} + Anime plans{" "}
               {money(summary.subMrrUsd)}
             </p>
           </CardContent>
@@ -108,7 +108,7 @@ export default function AdminDashboardPage() {
 
         <Card>
           <CardHeader className="pb-2 flex flex-row items-center justify-between">
-            <CardDescription>Anime Active Subscriptions</CardDescription>
+            <CardDescription>Active Anime Plans</CardDescription>
             <Users className="h-4 w-4 text-indigo-500" />
           </CardHeader>
           <CardContent>
@@ -116,20 +116,19 @@ export default function AdminDashboardPage() {
               {summary.activeSubs.toLocaleString()}
             </div>
             <p className="text-xs text-muted-foreground mt-1">
-              From Anime <code>subscriptions</code> &amp;{" "}
-              <code>payment_requests</code>
+              Active streaming subscriptions on Anime
             </p>
           </CardContent>
         </Card>
 
         <Card>
           <CardHeader className="pb-2 flex flex-row items-center justify-between">
-            <CardDescription>Content Engagement &amp; Rating</CardDescription>
+            <CardDescription>Catalog Activity &amp; Ratings</CardDescription>
             <Activity className="h-4 w-4 text-violet-500" />
           </CardHeader>
           <CardContent>
             <div className="text-2xl font-bold">
-              {summary.totalEpisodesOrChapters.toLocaleString()} Eps/Chs
+              {summary.totalEpisodesOrChapters.toLocaleString()} Eps / Chs
             </div>
             <p className="text-xs text-muted-foreground mt-1">
               Avg Rating {summary.avgRating}/10 •{" "}
@@ -140,13 +139,13 @@ export default function AdminDashboardPage() {
 
         <Card>
           <CardHeader className="pb-2 flex flex-row items-center justify-between">
-            <CardDescription>Merchandise Stock Value</CardDescription>
+            <CardDescription>Merchandise Inventory Value</CardDescription>
             <Boxes className="h-4 w-4 text-amber-500" />
           </CardHeader>
           <CardContent>
             <div className="text-2xl font-bold">{money(merchStockValue)}</div>
             <p className="text-xs text-muted-foreground mt-1">
-              {merchProducts.length} live SKUs •{" "}
+              {merchProducts.length} active products •{" "}
               <span className="text-amber-600 dark:text-amber-400 font-medium">
                 {lowStockItems.length} low-stock alerts
               </span>
@@ -155,22 +154,21 @@ export default function AdminDashboardPage() {
         </Card>
       </div>
 
-      {/* Loxada IP Pipeline */}
+      {/* Loxada Business Units */}
       <Card>
         <CardHeader>
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
               <CardTitle className="text-base">
-                The Loxada IP Business Pipeline
+                Your Business Units
               </CardTitle>
               <CardDescription>
-                All three Loxada organizations connected into the Central Data
-                Warehouse.
+                Live performance across Manga &amp; Light Novel, Anime Streaming, and Merchandise.
               </CardDescription>
             </div>
             <Link href="/orgs">
               <Button variant="ghost" size="sm" className="gap-1 text-xs">
-                Manage Connectors <ArrowRight className="h-3.5 w-3.5" />
+                Connection Settings <ArrowRight className="h-3.5 w-3.5" />
               </Button>
             </Link>
           </div>
@@ -198,13 +196,13 @@ export default function AdminDashboardPage() {
                   <div className="space-y-2">
                     <div className="flex items-center justify-between gap-2">
                       <Badge variant="outline" className="font-mono text-[10px]">
-                        {org.code} • Stage {org.pipelineStage}
+                        {org.code}
                       </Badge>
                       <Badge
                         variant={isLive ? "default" : "secondary"}
                         className="text-[10px]"
                       >
-                        {isLive ? "Live Supabase" : "Not Configured"}
+                        {isLive ? "Connected" : "Needs Setup"}
                       </Badge>
                     </div>
                     <div className="flex items-center gap-2 font-semibold group-hover:text-primary">
@@ -241,11 +239,10 @@ export default function AdminDashboardPage() {
         <Card>
           <CardHeader>
             <CardTitle className="text-base">
-              Consolidated Revenue by Organization
+              Revenue by Business Unit
             </CardTitle>
             <CardDescription>
-              Combined transactional sales &amp; Anime subscription MRR across
-              ORG-A, ORG-B, and ORG-C.
+              Combined store sales and Anime subscription revenue across your 3 businesses.
             </CardDescription>
           </CardHeader>
           <CardContent>
@@ -260,33 +257,38 @@ export default function AdminDashboardPage() {
         <Card>
           <CardHeader>
             <CardTitle className="text-base">
-              Predictive BI: Revenue Trend &amp; 3-Month Forecast
+              Revenue Trend &amp; 3-Month Outlook
             </CardTitle>
             <CardDescription>
-              Ordinary Least Squares regression over Warehouse historical totals
-              with confidence band.
+              Projected revenue trajectory based on recent monthly performance.
             </CardDescription>
           </CardHeader>
           <CardContent>
-            <ForecastLineChartSvg
-              points={snapshot.mining.forecast}
-              valueFormatter={(v) => money(v)}
-            />
+            {snapshot.mining.forecast.length === 0 ? (
+              <div className="h-44 flex items-center justify-center rounded-md border border-dashed text-xs text-muted-foreground">
+                No revenue transactions or subscriptions available yet to project a trend.
+              </div>
+            ) : (
+              <ForecastLineChartSvg
+                points={snapshot.mining.forecast}
+                valueFormatter={(v) => money(v)}
+              />
+            )}
           </CardContent>
         </Card>
       </div>
 
-      {/* Bottom Row: Prescriptive BI + ETL & Low Stock */}
+      {/* Bottom Row: Recommended Actions + Data Freshness & Low Stock */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
         <Card>
           <CardHeader className="flex flex-row items-center justify-between">
             <div>
               <CardTitle className="text-base flex items-center gap-2">
                 <Sparkles className="h-4 w-4 text-indigo-500" />
-                Prescriptive Executive Decisions
+                Recommended Actions
               </CardTitle>
               <CardDescription>
-                {pendingDecisions.length} pending data-driven actions
+                {pendingDecisions.length} pending action{pendingDecisions.length === 1 ? "" : "s"} to review
               </CardDescription>
             </div>
             <Link href="/insights">
@@ -296,31 +298,37 @@ export default function AdminDashboardPage() {
             </Link>
           </CardHeader>
           <CardContent className="space-y-3">
-            {snapshot.decisions.slice(0, 3).map((dec) => (
-              <div
-                key={dec.id}
-                className="rounded-lg border p-3 flex items-start justify-between gap-3"
-              >
-                <div className="space-y-1">
-                  <div className="text-sm font-medium">{dec.title}</div>
-                  <p className="text-xs text-muted-foreground">
-                    {dec.recommendationText}
-                  </p>
-                </div>
-                <Badge
-                  variant={
-                    dec.status === "approved"
-                      ? "default"
-                      : dec.status === "pending"
-                        ? "secondary"
-                        : "outline"
-                  }
-                  className="shrink-0 capitalize"
+            {snapshot.decisions.length === 0 ? (
+              <p className="text-xs text-muted-foreground">
+                No open recommendations right now.
+              </p>
+            ) : (
+              snapshot.decisions.slice(0, 3).map((dec) => (
+                <div
+                  key={dec.id}
+                  className="rounded-lg border p-3 flex items-start justify-between gap-3"
                 >
-                  {dec.status}
-                </Badge>
-              </div>
-            ))}
+                  <div className="space-y-1">
+                    <div className="text-sm font-medium">{dec.title}</div>
+                    <p className="text-xs text-muted-foreground">
+                      {dec.recommendationText}
+                    </p>
+                  </div>
+                  <Badge
+                    variant={
+                      dec.status === "approved"
+                        ? "default"
+                        : dec.status === "pending"
+                          ? "secondary"
+                          : "outline"
+                    }
+                    className="shrink-0 capitalize"
+                  >
+                    {dec.status}
+                  </Badge>
+                </div>
+              ))
+            )}
           </CardContent>
         </Card>
 
@@ -329,15 +337,15 @@ export default function AdminDashboardPage() {
             <div>
               <CardTitle className="text-base flex items-center gap-2">
                 <Database className="h-4 w-4 text-emerald-500" />
-                ETL Quality &amp; Low-Stock Watchlist
+                Data Health &amp; Low-Stock Alerts
               </CardTitle>
               <CardDescription>
-                Latest Warehouse sync reconciliation &amp; operational alerts
+                Latest sync summary and items running low in inventory
               </CardDescription>
             </div>
             <Link href="/warehouse">
               <Button variant="outline" size="sm">
-                ETL Console
+                System Health
               </Button>
             </Link>
           </CardHeader>
@@ -347,15 +355,15 @@ export default function AdminDashboardPage() {
                 <div className="flex items-center gap-2">
                   <CheckCircle2 className="h-4 w-4 text-emerald-500" />
                   <span>
-                    Last ETL Sync:{" "}
-                    <strong>{snapshot.etlRuns[0].recordsLoaded} records</strong>{" "}
-                    loaded (
+                    Last Sync:{" "}
+                    <strong>{snapshot.etlRuns[0].recordsLoaded} items</strong>{" "}
+                    updated (
                     {snapshot.products.filter((p) => p.source === "live_supabase").length}{" "}
-                    live SKUs across 3 orgs)
+                    live catalog items)
                   </span>
                 </div>
                 <Badge variant="outline">
-                  {snapshot.etlRuns[0].qualityScore}% Quality
+                  {snapshot.etlRuns[0].qualityScore}% Health
                 </Badge>
               </div>
             )}

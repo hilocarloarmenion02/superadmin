@@ -92,15 +92,14 @@ export default function OlapExplorerPage() {
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="text-2xl font-bold tracking-tight">
-            OLAP Cube &amp; Pivot Explorer
+            Sales Breakdown Explorer
           </h1>
           <p className="text-sm text-muted-foreground">
-            Interactive Slice, Dice, Roll-up, Drill-down, and Pivot Analysis over{" "}
-            <code>fact_sales</code> and conformed dimensions (Topic 5).
+            Compare revenue, units sold, and orders across business units, series, categories, and time periods.
           </p>
         </div>
         <Button variant="outline" size="sm" onClick={exportPivotCsv} className="gap-1.5">
-          <Download className="h-4 w-4" /> Export Cube CSV
+          <Download className="h-4 w-4" /> Download CSV
         </Button>
       </div>
 
@@ -109,36 +108,36 @@ export default function OlapExplorerPage() {
         <CardHeader className="pb-3">
           <CardTitle className="text-base flex items-center gap-2">
             <Layers className="h-4 w-4 text-indigo-500" />
-            Cube Axes &amp; Slice/Dice Controls
+            Customize Breakdown &amp; Filters
           </CardTitle>
           <CardDescription>
-            Analyzing {pivot.cellCount} fact records across selected dimensions.
+            Analyzing {pivot.cellCount} matching order item{pivot.cellCount === 1 ? "" : "s"}.
           </CardDescription>
         </CardHeader>
         <CardContent className="space-y-4">
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
             <div>
               <label className="text-xs font-medium text-muted-foreground">
-                Rows Dimension (Pivot)
+                Group Rows By
               </label>
               <select
                 value={rowDim}
                 onChange={(e) => setRowDim(e.target.value as OlapRowDim)}
                 className="mt-1 w-full rounded-md border bg-background px-3 py-2 text-sm"
               >
-                <option value="organization">Organization</option>
-                <option value="series">IP / Series Title</option>
+                <option value="organization">Business Unit</option>
+                <option value="series">Series / Title</option>
                 <option value="category">Product Category</option>
                 <option value="payment_method">Payment Method</option>
-                <option value="year">Time: Year (Roll-up)</option>
-                <option value="quarter">Time: Quarter</option>
-                <option value="month">Time: Month (Drill-down)</option>
+                <option value="year">Year</option>
+                <option value="quarter">Quarter</option>
+                <option value="month">Month</option>
               </select>
             </div>
 
             <div>
               <label className="text-xs font-medium text-muted-foreground">
-                Columns Dimension
+                Compare Across (Columns)
               </label>
               <select
                 value={colDim}
@@ -147,24 +146,24 @@ export default function OlapExplorerPage() {
               >
                 <option value="quarter">Quarter</option>
                 <option value="month">Month</option>
-                <option value="organization">Organization</option>
-                <option value="none">None (Flat Aggregate)</option>
+                <option value="organization">Business Unit</option>
+                <option value="none">Summary Only (No Split)</option>
               </select>
             </div>
 
             <div>
               <label className="text-xs font-medium text-muted-foreground">
-                Measure
+                Metric
               </label>
               <select
                 value={measure}
                 onChange={(e) => setMeasure(e.target.value as OlapMeasure)}
                 className="mt-1 w-full rounded-md border bg-background px-3 py-2 text-sm"
               >
-                <option value="revenue_usd">Sales Revenue</option>
+                <option value="revenue_usd">Total Revenue</option>
                 <option value="units_sold">Units Sold</option>
-                <option value="tx_count">Transaction Count</option>
-                <option value="avg_order_usd">Average Line Value</option>
+                <option value="tx_count">Order Count</option>
+                <option value="avg_order_usd">Average Item Revenue</option>
               </select>
             </div>
           </div>
@@ -172,14 +171,14 @@ export default function OlapExplorerPage() {
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-2 border-t">
             <div>
               <label className="text-xs font-medium text-muted-foreground">
-                Slice: Organization
+                Filter: Business Unit
               </label>
               <select
                 value={orgFilter}
                 onChange={(e) => setOrgFilter(e.target.value)}
                 className="mt-1 w-full rounded-md border bg-background px-3 py-2 text-sm"
               >
-                <option value="all">All Organizations</option>
+                <option value="all">All Business Units</option>
                 {snapshot.organizations.map((o) => (
                   <option key={o.slug} value={o.slug}>
                     {o.name}
@@ -190,7 +189,7 @@ export default function OlapExplorerPage() {
 
             <div>
               <label className="text-xs font-medium text-muted-foreground">
-                Dice: IP / Series
+                Filter: Series / Title
               </label>
               <select
                 value={seriesFilter}
@@ -208,7 +207,7 @@ export default function OlapExplorerPage() {
 
             <div>
               <label className="text-xs font-medium text-muted-foreground">
-                Dice: Quarter
+                Filter: Quarter
               </label>
               <select
                 value={quarterFilter}
@@ -224,86 +223,92 @@ export default function OlapExplorerPage() {
             </div>
           </div>
 
-          {/* Quick Roll-up / Drill-down Bar */}
+          {/* Quick Time Granularity Bar */}
           <div className="flex flex-wrap items-center gap-2 text-xs">
-            <span className="text-muted-foreground">Time Hierarchy:</span>
+            <span className="text-muted-foreground">Time View:</span>
             <Button
               size="sm"
               variant={rowDim === "year" ? "default" : "outline"}
               onClick={() => setRowDim("year")}
             >
-              Roll-up: Year
+              By Year
             </Button>
             <Button
               size="sm"
               variant={rowDim === "quarter" ? "default" : "outline"}
               onClick={() => setRowDim("quarter")}
             >
-              Quarter
+              By Quarter
             </Button>
             <Button
               size="sm"
               variant={rowDim === "month" ? "default" : "outline"}
               onClick={() => setRowDim("month")}
             >
-              Drill-down: Month
+              By Month
             </Button>
           </div>
         </CardContent>
       </Card>
 
-      {/* Pivot Table */}
+      {/* Breakdown Table */}
       <Card>
         <CardHeader className="flex flex-row items-center justify-between">
-          <CardTitle className="text-base">OLAP Pivot Matrix</CardTitle>
+          <CardTitle className="text-base">Breakdown Summary</CardTitle>
           <Badge variant="outline">
-            Grand Total: {formatCell(pivot.grandTotal)}
+            Total: {formatCell(pivot.grandTotal)}
           </Badge>
         </CardHeader>
         <CardContent>
-          <div className="overflow-x-auto">
-            <table className="w-full text-xs">
-              <thead>
-                <tr className="border-b text-left text-muted-foreground">
-                  <th className="py-2.5 pr-4 capitalize">{rowDim}</th>
-                  {pivot.cols.map((c) => (
-                    <th key={c} className="py-2.5 px-3 text-right">
-                      {c}
-                    </th>
+          {pivot.rows.length === 0 ? (
+            <p className="text-xs text-muted-foreground">
+              No sales transactions match the selected filters yet.
+            </p>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full text-xs">
+                <thead>
+                  <tr className="border-b text-left text-muted-foreground">
+                    <th className="py-2.5 pr-4 capitalize">{rowDim}</th>
+                    {pivot.cols.map((c) => (
+                      <th key={c} className="py-2.5 px-3 text-right">
+                        {c}
+                      </th>
+                    ))}
+                    <th className="py-2.5 pl-3 text-right font-bold">Total</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {pivot.rows.map((r) => (
+                    <tr key={r} className="border-b last:border-0">
+                      <td className="py-2.5 pr-4 font-medium">{r}</td>
+                      {pivot.cols.map((c) => (
+                        <td key={c} className="py-2.5 px-3 text-right font-mono">
+                          {formatCell(pivot.matrix[r]?.[c] ?? 0)}
+                        </td>
+                      ))}
+                      <td className="py-2.5 pl-3 text-right font-mono font-bold">
+                        {formatCell(pivot.rowTotals[r] ?? 0)}
+                      </td>
+                    </tr>
                   ))}
-                  <th className="py-2.5 pl-3 text-right font-bold">Total</th>
-                </tr>
-              </thead>
-              <tbody>
-                {pivot.rows.map((r) => (
-                  <tr key={r} className="border-b last:border-0">
-                    <td className="py-2.5 pr-4 font-medium">{r}</td>
+                </tbody>
+                <tfoot>
+                  <tr className="border-t font-bold bg-muted/30">
+                    <td className="py-2.5 pr-4">Total</td>
                     {pivot.cols.map((c) => (
                       <td key={c} className="py-2.5 px-3 text-right font-mono">
-                        {formatCell(pivot.matrix[r]?.[c] ?? 0)}
+                        {formatCell(pivot.colTotals[c] ?? 0)}
                       </td>
                     ))}
-                    <td className="py-2.5 pl-3 text-right font-mono font-bold">
-                      {formatCell(pivot.rowTotals[r] ?? 0)}
+                    <td className="py-2.5 pl-3 text-right font-mono">
+                      {formatCell(pivot.grandTotal)}
                     </td>
                   </tr>
-                ))}
-              </tbody>
-              <tfoot>
-                <tr className="border-t font-bold bg-muted/30">
-                  <td className="py-2.5 pr-4">Column Total</td>
-                  {pivot.cols.map((c) => (
-                    <td key={c} className="py-2.5 px-3 text-right font-mono">
-                      {formatCell(pivot.colTotals[c] ?? 0)}
-                    </td>
-                  ))}
-                  <td className="py-2.5 pl-3 text-right font-mono">
-                    {formatCell(pivot.grandTotal)}
-                  </td>
-                </tr>
-              </tfoot>
-            </table>
-          </div>
+                </tfoot>
+              </table>
+            </div>
+          )}
         </CardContent>
       </Card>
     </div>

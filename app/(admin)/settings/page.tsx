@@ -82,17 +82,16 @@ export default function SettingsPage() {
     <div className="max-w-2xl mx-auto space-y-6">
       <div>
         <h1 className="text-2xl font-bold tracking-tight">
-          Profile &amp; System Governance Settings
+          System &amp; Privacy Settings
         </h1>
         <p className="text-sm text-muted-foreground">
-          Configure executive profile, currency conversion, ETL cadence, and
-          Topic 8 Data Privacy &amp; Governance rules.
+          Configure company name, display currency, data refresh schedule, and customer privacy preferences.
         </p>
       </div>
 
       <Card>
         <CardHeader>
-          <CardTitle className="text-base">Executive &amp; DW Config</CardTitle>
+          <CardTitle className="text-base">Company &amp; Portal Preferences</CardTitle>
           <CardDescription>
             Signed in as {snapshot.currentUser?.email} (
             {snapshot.currentUser?.role})
@@ -144,19 +143,19 @@ export default function SettingsPage() {
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <div>
-                <Label>ETL Refresh Cadence</Label>
+                <Label>Data Refresh Schedule</Label>
                 <select
                   value={etlSchedule}
                   onChange={(e) => setEtlSchedule(e.target.value)}
                   className="mt-1 w-full rounded-md border bg-background px-3 py-2 text-sm"
                 >
-                  <option value="hourly">Hourly Incremental</option>
-                  <option value="daily_0200">Nightly at 02:00 UTC</option>
-                  <option value="manual_only">Manual Trigger Only</option>
+                  <option value="hourly">Every Hour</option>
+                  <option value="daily_0200">Nightly (02:00 UTC)</option>
+                  <option value="manual_only">Manual Refresh Only</option>
                 </select>
               </div>
               <div>
-                <Label>Staging Retention (Days)</Label>
+                <Label>History Retention (Days)</Label>
                 <Input
                   type="number"
                   min={30}
@@ -174,7 +173,7 @@ export default function SettingsPage() {
                   onChange={(e) => setPiiMaskingEnabled(e.target.checked)}
                 />
                 <span>
-                  Enable PII Email Masking by default in Customer &amp; BI views
+                  Hide customer email addresses by default in Customer &amp; Analytics views
                 </span>
               </label>
 
@@ -185,8 +184,7 @@ export default function SettingsPage() {
                   onChange={(e) => setAuditLoggingEnabled(e.target.checked)}
                 />
                 <span>
-                  Enforce immutable Admin Audit Logging for all CRUD &amp; ETL
-                  actions
+                  Keep an activity log of all catalog edits and system refreshes
                 </span>
               </label>
             </div>

@@ -50,39 +50,39 @@ export function useWorkspace() {
 
 const NAV_GROUPS = [
   {
-    label: "Executive & Organizations",
+    label: "Executive",
     items: [
-      { href: "/dashboard", label: "Admin Dashboard", icon: LayoutDashboard },
-      { href: "/orgs", label: "Organizations (3)", icon: Building2 },
-      { href: "/orgs/manga", label: "Org A: Manga & LN", icon: Layers },
-      { href: "/orgs/anime", label: "Org B: Anime Stream", icon: Activity },
-      { href: "/orgs/merchandise", label: "Org C: Merchandise", icon: Package },
+      { href: "/dashboard", label: "Company Overview", icon: LayoutDashboard },
+      { href: "/orgs/manga", label: "Manga & Light Novel", icon: Layers },
+      { href: "/orgs/anime", label: "Anime Streaming", icon: Activity },
+      { href: "/orgs/merchandise", label: "Merchandise", icon: Package },
     ],
   },
   {
-    label: "Multi-Org Operations",
+    label: "Operations",
     items: [
-      { href: "/products", label: "Product Catalog", icon: Package },
-      { href: "/inventory", label: "Inventory Monitor", icon: Boxes },
-      { href: "/transactions", label: "Transactions & Sales", icon: CreditCard },
+      { href: "/products", label: "Catalog & Titles", icon: Package },
+      { href: "/inventory", label: "Inventory", icon: Boxes },
+      { href: "/transactions", label: "Orders & Sales", icon: CreditCard },
       { href: "/customers", label: "Customers", icon: UserSquare2 },
-      { href: "/users", label: "Users & Staff", icon: Users },
     ],
   },
   {
-    label: "DW, OLAP & BI Suite",
+    label: "Analytics & Reports",
     items: [
-      { href: "/reports", label: "BI Reports", icon: FileSpreadsheet },
-      { href: "/olap", label: "OLAP Cube Explorer", icon: BarChart3 },
-      { href: "/insights", label: "Data Mining & Insights", icon: Sparkles },
-      { href: "/warehouse", label: "ETL & Data Warehouse", icon: Database },
+      { href: "/reports", label: "Executive Reports", icon: FileSpreadsheet },
+      { href: "/olap", label: "Sales Breakdown", icon: BarChart3 },
+      { href: "/insights", label: "Forecasts & Insights", icon: Sparkles },
     ],
   },
   {
-    label: "Governance",
+    label: "System & Data Engineering",
     items: [
-      { href: "/settings", label: "Profile & Settings", icon: Settings },
-      { href: "/logout", label: "Logout", icon: LogOut },
+      { href: "/orgs", label: "Connections & Sync", icon: Building2 },
+      { href: "/users", label: "Team & Activity Log", icon: Users },
+      { href: "/warehouse", label: "Data Warehouse & ETL", icon: Database },
+      { href: "/settings", label: "Settings", icon: Settings },
+      { href: "/logout", label: "Sign Out", icon: LogOut },
     ],
   },
 ];
@@ -119,14 +119,14 @@ export function AdminShell({
       const data = await res.json();
       if (res.ok) {
         setEtlToast(
-          `ETL Synced: ${data.run.recordsLoaded} records • Quality ${data.run.qualityScore}%`,
+          `Data refreshed: ${data.run.recordsLoaded} items synced (${data.run.qualityScore}% health)`,
         );
         router.refresh();
       } else {
-        setEtlToast(data.error || "ETL failed");
+        setEtlToast(data.error || "Refresh failed");
       }
     } catch {
-      setEtlToast("Network error running ETL");
+      setEtlToast("Network error refreshing data");
     } finally {
       setEtlRunning(false);
     }
@@ -145,7 +145,7 @@ export function AdminShell({
           <div>
             <div className="text-sm font-bold leading-tight">LOXADA</div>
             <div className="text-[11px] text-muted-foreground">
-              Superadmin &amp; DW
+              Owner Portal
             </div>
           </div>
         </Link>
@@ -248,14 +248,14 @@ export function AdminShell({
                 </Badge>
                 <span>•</span>
                 <span className="truncate">
-                  Merch Live:{" "}
+                  Live Catalog:{" "}
                   <strong className="text-emerald-600 dark:text-emerald-400">
                     {
                       snapshot.products.filter(
                         (p) => p.source === "live_supabase",
                       ).length
                     }{" "}
-                    SKUs
+                    items
                   </strong>
                 </span>
               </div>
@@ -302,7 +302,7 @@ export function AdminShell({
                   className={`h-3.5 w-3.5 ${etlRunning ? "animate-spin" : ""}`}
                 />
                 <span className="hidden sm:inline">
-                  {etlRunning ? "Syncing..." : "Run ETL"}
+                  {etlRunning ? "Refreshing..." : "Refresh Data"}
                 </span>
               </Button>
 
@@ -324,7 +324,7 @@ export function AdminShell({
                 {notifOpen && (
                   <div className="absolute right-0 mt-2 w-80 rounded-lg border bg-popover p-3 shadow-lg z-50 space-y-2">
                     <div className="flex items-center justify-between text-xs font-semibold">
-                      <span>Warehouse &amp; Stock Alerts</span>
+                      <span>Alerts &amp; Stock Watchlist</span>
                       <button
                         onClick={() => setNotifOpen(false)}
                         className="text-muted-foreground hover:text-foreground"
@@ -340,9 +340,9 @@ export function AdminShell({
                           className="block rounded border p-2 hover:bg-accent"
                         >
                           <div className="font-medium text-amber-600 dark:text-amber-400">
-                            {lowStockCount} products at or below reorder threshold
+                            {lowStockCount} items running low on stock
                           </div>
-                          <div>Review Inventory Monitor →</div>
+                          <div>Review Inventory →</div>
                         </Link>
                       )}
                       {warningLogs.map((w) => (
@@ -370,17 +370,16 @@ export function AdminShell({
               <div className="flex items-center gap-2 text-amber-700 dark:text-amber-300">
                 <AlertTriangle className="h-4 w-4 shrink-0" />
                 <span>
-                  <strong>Superadmin DW tables not initialized yet</strong> in
-                  your Supabase project. Live Merchandise catalog is active, and
-                  write-persistence unlocks once you run{" "}
-                  <code>001_loxada_superadmin_dw.sql</code>.
+                  <strong>Database setup incomplete:</strong> Central Superadmin
+                  tables are not initialized yet. Live catalogs remain visible,
+                  and saving changes unlocks after initial setup.
                 </span>
               </div>
               <Link
                 href="/warehouse#setup"
                 className="font-semibold underline underline-offset-2 text-amber-800 dark:text-amber-200"
               >
-                Open SQL Setup Guide →
+                Open Setup Guide →
               </Link>
             </div>
           )}

@@ -30,7 +30,7 @@ export default function Home() {
               Loxada Entertainments
             </div>
             <div className="text-xs text-muted-foreground">
-              Multi-Organization Product Management &amp; Central DW
+              Company Owner &amp; Operations Portal
             </div>
           </div>
         </div>
@@ -50,13 +50,15 @@ export default function Home() {
         <div className="max-w-3xl space-y-4">
           <div className="inline-flex items-center gap-2 rounded-full border px-3 py-1 text-xs font-medium text-muted-foreground">
             <ShieldCheck className="h-3.5 w-3.5 text-emerald-500" />
-            Centralized Company Owner Control Plane &amp; BI Warehouse
+            Centralized Owner Portal &amp; Business Insights
           </div>
           <h1 className="text-4xl sm:text-5xl font-bold tracking-tight">
-            One Superadmin Portal across Manga, Anime Streaming, and Merchandise.
+            One Owner Portal across Manga, Anime Streaming, and Merchandise.
           </h1>
           <p className="text-base sm:text-lg text-muted-foreground">
-            Monitor operational catalogs, run federated ETL into a Snowflake &amp; Galaxy Data Warehouse, explore OLAP cubes, and drive descriptive, predictive, and prescriptive decisions across all three Loxada organizations.
+            Manage catalogs, monitor stock and orders, view executive reports,
+            and explore sales trends and forecasts across all three Loxada
+            businesses from one place.
           </p>
           <div className="flex flex-wrap gap-3 pt-2">
             <Link
@@ -78,23 +80,23 @@ export default function Home() {
         <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
           <div className="rounded-xl border bg-card p-5 space-y-2">
             <Building2 className="h-5 w-5 text-amber-500" />
-            <h2 className="font-semibold">3 Connected Organizations</h2>
+            <h2 className="font-semibold">3 Connected Businesses</h2>
             <p className="text-sm text-muted-foreground">
-              Org A: Manga &amp; Light Novel • Org B: Anime (Streaming) • Org C: Merchandise (Live Supabase Connected).
+              Manga &amp; Light Novel • Anime Streaming • Merchandise (LOXADA ACM) unified in one dashboard.
             </p>
           </div>
           <div className="rounded-xl border bg-card p-5 space-y-2">
             <Database className="h-5 w-5 text-indigo-500" />
-            <h2 className="font-semibold">Snowflake &amp; Galaxy DW + ETL</h2>
+            <h2 className="font-semibold">Centralized Reporting &amp; Sync</h2>
             <p className="text-sm text-muted-foreground">
-              Conformed dimensions, SCD Type 2 product history, staging quality validation, and reconciliation audits.
+              Automated data sync, quality validation, and a structured warehouse behind the scenes.
             </p>
           </div>
           <div className="rounded-xl border bg-card p-5 space-y-2">
             <BarChart3 className="h-5 w-5 text-emerald-500" />
-            <h2 className="font-semibold">OLAP &amp; Data Mining BI</h2>
+            <h2 className="font-semibold">Breakdowns &amp; Forecasts</h2>
             <p className="text-sm text-muted-foreground">
-              Interactive Slice/Dice/Pivot OLAP explorer, RFM clustering, association rules, and linear trend forecasting.
+              Interactive sales breakdowns, customer value segments, and 3-month revenue outlooks.
             </p>
           </div>
         </div>

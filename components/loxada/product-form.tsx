@@ -124,8 +124,8 @@ export function ProductForm({
         </Link>
         <Badge variant="outline">
           {selectedOrg?.connector.writeEnabled
-            ? "Write-Through Proxy Active"
-            : "Staging & DW Persistence"}
+            ? "Direct Store Sync Active"
+            : "Local Save Mode"}
         </Badge>
       </div>
 
@@ -218,7 +218,7 @@ export function ProductForm({
                   </div>
                 </div>
                 <div className="rounded-md border bg-muted/30 px-3 py-2 text-xs text-muted-foreground">
-                  Anime&apos;s Supabase <code>anime</code> table stores title, synopsis, release year, rating, and featured flags (no retail price or physical stock; monetization lives in <code>subscriptions</code> &amp; <code>payment_requests</code>).
+                  Anime titles track name, synopsis, release year, rating, and featured placement; revenue comes from streaming subscriptions with no physical inventory.
                 </div>
                 <label className="flex items-center gap-2 text-sm">
                   <input

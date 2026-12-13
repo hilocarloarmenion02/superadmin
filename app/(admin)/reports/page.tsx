@@ -73,11 +73,10 @@ export default function ReportsPage() {
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="text-2xl font-bold tracking-tight">
-            Consolidated &amp; Organization BI Reports
+            Executive Reports
           </h1>
           <p className="text-sm text-muted-foreground">
-            Executive Scorecards, Department Mart Reports grounded in live
-            schemas, and Descriptive / Predictive / Prescriptive BI.
+            Company-wide revenue scorecards, business-unit summaries, performance charts, and printable exports.
           </p>
         </div>
         <div className="flex gap-2 no-print">
@@ -103,11 +102,11 @@ export default function ReportsPage() {
       <div className="flex flex-wrap gap-2 no-print">
         {(
           [
-            ["consolidated", "Consolidated Report"],
-            ["marts", "Org Mart Summaries"],
-            ["descriptive", "Descriptive BI"],
-            ["predictive", "Predictive BI"],
-            ["prescriptive", "Prescriptive BI"],
+            ["consolidated", "Company Summary"],
+            ["marts", "By Business Unit"],
+            ["descriptive", "Performance"],
+            ["predictive", "Revenue Outlook"],
+            ["prescriptive", "Action Plan"],
           ] as [ReportTab, string][]
         ).map(([id, label]) => (
           <Button
@@ -126,7 +125,7 @@ export default function ReportsPage() {
           <Card>
             <CardHeader>
               <CardTitle className="text-base">
-                Company-Wide Financial &amp; Engagement Scorecard
+                Company-Wide Financial Summary
               </CardTitle>
               <CardDescription>
                 Display Currency: {currency} (1 USD ={" "}
@@ -138,11 +137,11 @@ export default function ReportsPage() {
                 <table className="w-full text-xs">
                   <thead>
                     <tr className="border-b text-left text-muted-foreground">
-                      <th className="py-2 pr-3">Organization</th>
+                      <th className="py-2 pr-3">Business Unit</th>
                       <th className="py-2 pr-3">Code</th>
                       <th className="py-2 pr-3">Catalog Items</th>
-                      <th className="py-2 pr-3">Sales Revenue</th>
-                      <th className="py-2 pr-3">Anime Sub MRR</th>
+                      <th className="py-2 pr-3">Store Sales</th>
+                      <th className="py-2 pr-3">Subscriptions</th>
                       <th className="py-2 text-right">Combined Total</th>
                     </tr>
                   </thead>
@@ -196,59 +195,59 @@ export default function ReportsPage() {
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
           {[
             {
-              org: "ORG-A: Manga & Light Novel",
-              title: "orders & analytics_history",
+              org: "Manga & Light Novel",
+              title: "Print & Digital Sales",
               metric: money(
                 snapshot.transactions
                   .filter((t) => t.orgSlug === "manga")
                   .reduce((s, t) => s + t.totalAmountUsd, 0),
               ),
-              detail: "Print & Digital product sales across Manga & LN",
+              detail: "Completed book and digital edition orders",
+              status: "Connected",
+            },
+            {
+              org: "Manga & Light Novel",
+              title: "Series & Chapters",
+              metric: `${mangaChaptersTotal} Chapters`,
+              detail: "Published manga & light novel chapters",
               status: "Live Catalog",
             },
             {
-              org: "ORG-A: Manga & Light Novel",
-              title: "manga_series & chapters",
-              metric: `${mangaChaptersTotal} Chapters`,
-              detail: "Live serialized manga & light novel chapters indexed",
-              status: "Live Connected",
-            },
-            {
-              org: "ORG-B: Anime",
-              title: "anime, genres & episodes",
+              org: "Anime Streaming",
+              title: "Streaming Library",
               metric: `${animeCount} Titles (${summary.avgRating}/10)`,
-              detail: "Live streaming catalog, episode counts & ratings",
-              status: "Live Connected",
+              detail: "Active titles, genres, and episode counts",
+              status: "Live Catalog",
             },
             {
-              org: "ORG-B: Anime",
-              title: "subscriptions & payment_requests",
+              org: "Anime Streaming",
+              title: "Subscription Plans",
               metric: `${summary.activeSubs.toLocaleString()} Active`,
-              detail: "Standard & Premium plan subscriptions + GCash/Maya",
-              status: "RLS Guarded",
+              detail: "Standard & Premium streaming memberships",
+              status: "Protected",
             },
             {
-              org: "ORG-C: Merchandise (LOXADA ACM)",
-              title: "products & series",
-              metric: `${snapshot.products.filter((p) => p.orgSlug === "merchandise").length} Live SKUs`,
-              detail: "Live Supabase product catalog & series breakdown",
-              status: "Live Connected",
+              org: "Merchandise (LOXADA ACM)",
+              title: "Merchandise Catalog",
+              metric: `${snapshot.products.filter((p) => p.orgSlug === "merchandise").length} Products`,
+              detail: "Active apparel and collectible listings",
+              status: "Live Catalog",
             },
             {
-              org: "ORG-C: Merchandise (LOXADA ACM)",
-              title: "product_variants & stock",
+              org: "Merchandise (LOXADA ACM)",
+              title: "Size & Variant Stock",
               metric: `${snapshot.variants.filter((v) => v.orgSlug === "merchandise" && v.stock <= v.reorderThreshold).length} Low-Stock`,
-              detail: "Variants & reserved stock approaching reorder threshold",
-              status: "Live Connected",
+              detail: "Size variants currently at or below reorder threshold",
+              status: "Monitored",
             },
           ].map((m) => (
             <Card key={m.title}>
               <CardHeader className="pb-2">
                 <div className="flex items-center justify-between">
-                  <Badge variant="outline" className="font-mono text-[10px]">
+                  <Badge variant="outline" className="text-[10px]">
                     {m.title}
                   </Badge>
-                  <Badge>{m.status}</Badge>
+                  <Badge variant="secondary">{m.status}</Badge>
                 </div>
                 <CardDescription className="pt-1">{m.org}</CardDescription>
               </CardHeader>
@@ -265,7 +264,7 @@ export default function ReportsPage() {
         <Card>
           <CardHeader>
             <CardTitle className="text-base">
-              Descriptive BI — What Happened (Revenue by IP / Series)
+              Revenue Performance by Series &amp; Title
             </CardTitle>
           </CardHeader>
           <CardContent>
@@ -282,31 +281,45 @@ export default function ReportsPage() {
         <Card>
           <CardHeader>
             <CardTitle className="text-base">
-              Predictive BI — What Is Likely to Happen (3-Month Projection)
+              3-Month Revenue Outlook
             </CardTitle>
           </CardHeader>
           <CardContent>
-            <ForecastLineChartSvg
-              points={snapshot.mining.forecast}
-              valueFormatter={(v) => money(v)}
-            />
+            {snapshot.mining.forecast.length === 0 ? (
+              <div className="h-44 flex items-center justify-center rounded-md border border-dashed text-xs text-muted-foreground">
+                No sales or subscription history available yet to calculate a 3-month outlook.
+              </div>
+            ) : (
+              <ForecastLineChartSvg
+                points={snapshot.mining.forecast}
+                valueFormatter={(v) => money(v)}
+              />
+            )}
           </CardContent>
         </Card>
       )}
 
       {tab === "prescriptive" && (
         <div className="space-y-3">
-          {snapshot.decisions.map((dec) => (
-            <Card key={dec.id}>
-              <CardHeader className="pb-2 flex flex-row items-center justify-between">
-                <CardTitle className="text-base">{dec.title}</CardTitle>
-                <Badge className="capitalize">{dec.status}</Badge>
-              </CardHeader>
-              <CardContent className="text-xs text-muted-foreground">
-                {dec.recommendationText}
+          {snapshot.decisions.length === 0 ? (
+            <Card>
+              <CardContent className="p-6 text-xs text-muted-foreground">
+                No recommended actions recorded yet.
               </CardContent>
             </Card>
-          ))}
+          ) : (
+            snapshot.decisions.map((dec) => (
+              <Card key={dec.id}>
+                <CardHeader className="pb-2 flex flex-row items-center justify-between">
+                  <CardTitle className="text-base">{dec.title}</CardTitle>
+                  <Badge className="capitalize">{dec.status}</Badge>
+                </CardHeader>
+                <CardContent className="text-xs text-muted-foreground">
+                  {dec.recommendationText}
+                </CardContent>
+              </Card>
+            ))
+          )}
         </div>
       )}
     </div>

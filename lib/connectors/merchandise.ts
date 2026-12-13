@@ -110,6 +110,37 @@ async function fetchSupabaseRest<T>(
   }
 }
 
+async function fetchSupabaseRestAll<T>(
+  baseUrl: string,
+  apiKey: string,
+  basePath: string,
+  pageSize = 1000,
+  maxRows = 5000,
+): Promise<{ ok: boolean; status: number; data: T[] | null; error?: string }> {
+  const all: T[] = [];
+  let offset = 0;
+  let lastStatus = 200;
+
+  while (offset < maxRows) {
+    const sep = basePath.includes("?") ? "&" : "?";
+    const res = await fetchSupabaseRest<T>(
+      baseUrl,
+      apiKey,
+      `${basePath}${sep}limit=${pageSize}&offset=${offset}`,
+    );
+    if (!res.ok || !res.data) {
+      if (offset === 0) return res;
+      break;
+    }
+    lastStatus = res.status;
+    all.push(...res.data);
+    if (res.data.length < pageSize) break;
+    offset += pageSize;
+  }
+
+  return { ok: true, status: lastStatus, data: all };
+}
+
 export async function extractMerchandiseLive(
   supabaseUrl?: string | null,
   apiKey?: string | null,
@@ -274,35 +305,58 @@ export async function extractMerchandiseLive(
 
   // Attempt live orders/order_items/profiles (requires service_role or admin JWT due to is_admin() RLS)
   const [ordersRes, orderItemsRes, profilesRes] = await Promise.all([
-    fetchSupabaseRest<MerchOrderRow>(
+    fetchSupabaseRestAll<MerchOrderRow>(
       url,
       key,
-      "orders?select=id,order_number,user_id,email,status,payment_status,payment_method,currency,total,created_at&order=created_at.desc&limit=100",
+      "orders?select=id,order_number,user_id,email,status,payment_status,payment_method,currency,total,created_at&order=created_at.desc",
     ),
-    fetchSupabaseRest<MerchOrderItemRow>(
+    fetchSupabaseRestAll<MerchOrderItemRow>(
       url,
       key,
-      "order_items?select=id,order_id,product_id,product_name,unit_price,quantity,selected_size,created_at&limit=300",
+      "order_items?select=id,order_id,product_id,product_name,unit_price,quantity,selected_size,created_at&order=created_at.desc",
     ),
-    fetchSupabaseRest<MerchProfileRow>(
+    fetchSupabaseRestAll<MerchProfileRow>(
       url,
       key,
-      "profiles?select=id,full_name,role,created_at&limit=100",
+      "profiles?select=id,full_name,role,created_at&order=created_at.desc",
+      1000,
+      3000,
     ),
   ]);
 
-  const ordersLiveAccessible = Boolean(ordersRes.ok && ordersRes.data);
+  const rawOrders = ordersRes.ok && ordersRes.data ? ordersRes.data : [];
+  const rawProfiles = profilesRes.ok && profilesRes.data ? profilesRes.data : [];
+  const ordersLiveAccessible = Boolean(ordersRes.ok && rawOrders.length > 0);
   const transactions: UnifiedTransaction[] = [];
   const customers: UnifiedCustomer[] = [];
 
-  if (ordersLiveAccessible && ordersRes.data) {
+  const ordersByUser = new Map<string, MerchOrderRow[]>();
+  const ordersByEmail = new Map<string, MerchOrderRow[]>();
+  for (const o of rawOrders) {
+    if (o.user_id) {
+      const arr = ordersByUser.get(o.user_id) ?? [];
+      arr.push(o);
+      ordersByUser.set(o.user_id, arr);
+    }
+    if (o.email) {
+      const em = o.email.toLowerCase();
+      const arr = ordersByEmail.get(em) ?? [];
+      arr.push(o);
+      ordersByEmail.set(em, arr);
+    }
+  }
+
+  if (ordersLiveAccessible) {
     const orderMap = new Map<string, MerchOrderRow>();
-    for (const o of ordersRes.data) orderMap.set(o.id, o);
+    for (const o of rawOrders) orderMap.set(o.id, o);
 
     const items = orderItemsRes.ok && orderItemsRes.data ? orderItemsRes.data : [];
+    const ordersWithItems = new Set<string>();
+
     for (const item of items) {
       const ord = orderMap.get(item.order_id);
       if (!ord) continue;
+      ordersWithItems.add(ord.id);
       const matchedProduct = item.product_id
         ? productMap.get(item.product_id)
         : undefined;
@@ -314,8 +368,8 @@ export async function extractMerchandiseLive(
         orgSlug: "merchandise",
         orgName: "Merchandise (LOXADA ACM)",
         customerId: ord.user_id || ord.email,
-        customerName: ord.email.split("@")[0],
-        customerEmail: ord.email,
+        customerName: ord.email ? ord.email.split("@")[0] : "Customer",
+        customerEmail: ord.email || "guest@merch.loxada.com",
         titleName: matchedProduct?.series || "Loxada Merch",
         productName: `${item.product_name} (${item.selected_size})`,
         quantity: qty,
@@ -331,24 +385,31 @@ export async function extractMerchandiseLive(
       });
     }
 
-    if (profilesRes.ok && profilesRes.data) {
-      for (const prof of profilesRes.data) {
-        const userOrders = ordersRes.data.filter((o) => o.user_id === prof.id);
-        const spent = userOrders.reduce((s, o) => s + Number(o.total ?? 0), 0);
-        customers.push({
-          id: prof.id,
-          name: prof.full_name || "Customer",
-          email: userOrders[0]?.email || `${prof.id.slice(0, 8)}@merch.loxada.com`,
-          primaryOrgSlug: "merchandise",
-          accountType: prof.role || "customer",
-          accountStatus: "active",
-          totalOrders: userOrders.length,
-          totalSpentUsd: Number(spent.toFixed(2)),
-          lastActivityAt: userOrders[0]?.created_at || prof.created_at,
-          rfmSegment:
-            spent > 200 ? "Champions" : spent > 80 ? "Loyal" : "Potential",
-        });
-      }
+    // Fallback for orders with no line items returned
+    for (const ord of rawOrders) {
+      if (ordersWithItems.has(ord.id)) continue;
+      const totalAmt = Number(ord.total ?? 0);
+      transactions.push({
+        id: `merch-ord-${ord.id}`,
+        externalTxId: ord.order_number,
+        orgSlug: "merchandise",
+        orgName: "Merchandise (LOXADA ACM)",
+        customerId: ord.user_id || ord.email,
+        customerName: ord.email ? ord.email.split("@")[0] : "Customer",
+        customerEmail: ord.email || "guest@merch.loxada.com",
+        titleName: "Loxada Merch",
+        productName: `Order ${ord.order_number}`,
+        quantity: 1,
+        unitPriceUsd: totalAmt,
+        totalAmountUsd: totalAmt,
+        paymentMethod: ord.payment_method || "card",
+        paymentStatus:
+          (ord.payment_status as UnifiedTransaction["paymentStatus"]) || "paid",
+        txStatus:
+          (ord.status as UnifiedTransaction["txStatus"]) || "completed",
+        txDate: ord.created_at,
+        source: "live_supabase",
+      });
     }
 
     qualityLogs.push({
@@ -356,9 +417,9 @@ export async function extractMerchandiseLive(
       organizationSlug: "merchandise",
       severity: "info",
       ruleName: "LIVE_ORDERS_EXTRACTION",
-      affectedTable: "orders, order_items, profiles",
+      affectedTable: "orders, order_items",
       recordsAffected: transactions.length,
-      message: `Extracted ${transactions.length} live order line items and ${customers.length} customer profiles.`,
+      message: `Extracted ${transactions.length} live order line items from ${rawOrders.length} Merchandise orders.`,
       createdAt: now,
     });
   } else {
@@ -369,8 +430,76 @@ export async function extractMerchandiseLive(
       ruleName: "RLS_PRIVILEGE_GUARD",
       affectedTable: "orders, profiles",
       recordsAffected: 0,
-      message:
-        "Merchandise orders/profiles blocked by is_admin() RLS using publishable key. Using staging transactions linked to live Merchandise products until secret/service_role key is added.",
+      message: ordersRes.ok
+        ? "Merchandise orders returned 0 rows."
+        : `Merchandise orders/profiles blocked (${ordersRes.status}): grant SELECT to service_role or supply a privileged key.`,
+      createdAt: now,
+    });
+  }
+
+  // Extract registered profiles independently of orders + guest buyers from orders
+  const seenEmails = new Set<string>();
+  const seenIds = new Set<string>();
+
+  for (const prof of rawProfiles) {
+    const uOrders = ordersByUser.get(prof.id) ?? [];
+    if (prof.role === "admin" && uOrders.length === 0) continue;
+    const email =
+      uOrders[0]?.email || `${prof.id.slice(0, 8)}@merch.loxada.com`;
+    const spent = uOrders.reduce((s, o) => s + Number(o.total ?? 0), 0);
+    seenIds.add(prof.id);
+    seenEmails.add(email.toLowerCase());
+    customers.push({
+      id: prof.id,
+      name: prof.full_name || "Customer",
+      email,
+      primaryOrgSlug: "merchandise",
+      accountType: prof.role || "customer",
+      accountStatus: "active",
+      totalOrders: uOrders.length,
+      totalSpentUsd: Number(spent.toFixed(2)),
+      lastActivityAt: uOrders[0]?.created_at || prof.created_at,
+      rfmSegment:
+        spent > 200
+          ? "Champions"
+          : spent > 80
+            ? "Loyal"
+            : uOrders.length > 0
+              ? "Potential"
+              : "At-Risk",
+    });
+  }
+
+  for (const [em, emOrders] of ordersByEmail.entries()) {
+    if (seenEmails.has(em)) continue;
+    const first = emOrders[0];
+    if (first?.user_id && seenIds.has(first.user_id)) continue;
+    const spent = emOrders.reduce((s, o) => s + Number(o.total ?? 0), 0);
+    customers.push({
+      id: first?.user_id || em,
+      name: em.split("@")[0] || "Guest Buyer",
+      email: em,
+      primaryOrgSlug: "merchandise",
+      accountType: "guest_buyer",
+      accountStatus: "active",
+      totalOrders: emOrders.length,
+      totalSpentUsd: Number(spent.toFixed(2)),
+      lastActivityAt: first?.created_at || now,
+      rfmSegment:
+        spent > 200 ? "Champions" : spent > 80 ? "Loyal" : "Potential",
+    });
+  }
+  customers.sort((a, b) => b.totalSpentUsd - a.totalSpentUsd);
+
+  if (customers.length > 0) {
+    qualityLogs.push({
+      id: `dq-merch-customers-ok`,
+      organizationSlug: "merchandise",
+      severity: "info",
+      ruleName: "LIVE_CUSTOMERS_EXTRACTION",
+      affectedTable: "profiles, orders",
+      recordsAffected: customers.length,
+      message: `Extracted ${customers.length} live Merchandise customer profiles/buyers.`,
       createdAt: now,
     });
   }

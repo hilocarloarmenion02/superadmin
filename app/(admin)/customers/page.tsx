@@ -26,6 +26,7 @@ export default function CustomersPage() {
   const [orgFilter, setOrgFilter] = useState("all");
   const [segmentFilter, setSegmentFilter] = useState("all");
   const [revealPii, setRevealPii] = useState(false);
+  const [visibleCount, setVisibleCount] = useState(100);
 
   const piiMasked = snapshot.settings.piiMaskingEnabled && !revealPii;
 
@@ -58,11 +59,10 @@ export default function CustomersPage() {
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="text-2xl font-bold tracking-tight">
-            Customer Management
+            Customers
           </h1>
           <p className="text-sm text-muted-foreground">
-            Conformed customer directory (<code>dim_user</code>) with RFM
-            segmentation &amp; Topic 8 PII governance.
+            Unified customer directory across your businesses, grouped by spending tier with optional email privacy.
           </p>
         </div>
         {snapshot.settings.piiMaskingEnabled && (
@@ -88,7 +88,7 @@ export default function CustomersPage() {
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
         <Card>
           <CardHeader className="pb-2">
-            <CardDescription>Total Conformed Customers</CardDescription>
+            <CardDescription>Total Customers</CardDescription>
           </CardHeader>
           <CardContent className="text-2xl font-bold">
             {snapshot.customers.length}
@@ -96,7 +96,7 @@ export default function CustomersPage() {
         </Card>
         <Card>
           <CardHeader className="pb-2">
-            <CardDescription>Champions Segment (RFM)</CardDescription>
+            <CardDescription>Top Spenders (Champions)</CardDescription>
           </CardHeader>
           <CardContent className="text-2xl font-bold">
             {championsCount}
@@ -119,8 +119,7 @@ export default function CustomersPage() {
           </CardTitle>
           {piiMasked && (
             <Badge variant="outline" className="gap-1 text-[10px]">
-              <ShieldCheck className="h-3 w-3 text-emerald-500" /> PII Masking
-              Active
+              <ShieldCheck className="h-3 w-3 text-emerald-500" /> Email Privacy Active
             </Badge>
           )}
         </CardHeader>
@@ -140,7 +139,7 @@ export default function CustomersPage() {
               onChange={(e) => setOrgFilter(e.target.value)}
               className="rounded-md border bg-background px-3 py-2 text-sm"
             >
-              <option value="all">All Primary Orgs</option>
+              <option value="all">All Business Units</option>
               {snapshot.organizations.map((o) => (
                 <option key={o.slug} value={o.slug}>
                   {o.code} — {o.name}
@@ -152,7 +151,7 @@ export default function CustomersPage() {
               onChange={(e) => setSegmentFilter(e.target.value)}
               className="rounded-md border bg-background px-3 py-2 text-sm"
             >
-              <option value="all">All RFM Segments</option>
+              <option value="all">All Spending Tiers</option>
               <option value="Champions">Champions</option>
               <option value="Loyal">Loyal</option>
               <option value="Potential">Potential</option>
@@ -174,7 +173,7 @@ export default function CustomersPage() {
                 </tr>
               </thead>
               <tbody>
-                {filtered.map((c) => (
+                {filtered.slice(0, visibleCount).map((c) => (
                   <tr key={c.id} className="border-b last:border-0">
                     <td className="py-2.5 pr-3 font-medium">{c.name}</td>
                     <td className="py-2.5 pr-3 font-mono text-muted-foreground">
@@ -206,6 +205,30 @@ export default function CustomersPage() {
               </tbody>
             </table>
           </div>
+          {filtered.length > visibleCount && (
+            <div className="flex items-center justify-between pt-2 text-xs text-muted-foreground">
+              <span>
+                Showing {Math.min(visibleCount, filtered.length)} of{" "}
+                {filtered.length} customers
+              </span>
+              <div className="flex gap-2">
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={() => setVisibleCount((v) => v + 100)}
+                >
+                  Show 100 more
+                </Button>
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  onClick={() => setVisibleCount(filtered.length)}
+                >
+                  Show all
+                </Button>
+              </div>
+            </div>
+          )}
         </CardContent>
       </Card>
     </div>

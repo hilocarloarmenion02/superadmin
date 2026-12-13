@@ -94,7 +94,7 @@ export default function OrganizationDashboardPage() {
               {org.code}
             </Badge>
             <Badge variant={isLive ? "default" : "secondary"}>
-              {isLive ? "Live Supabase Connected" : "Not Configured"}
+              {isLive ? "Connected" : "Needs Setup"}
             </Badge>
           </div>
           <h1 className="text-2xl font-bold tracking-tight">{org.name}</h1>
@@ -119,7 +119,7 @@ export default function OrganizationDashboardPage() {
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
         <Card>
           <CardHeader className="pb-2">
-            <CardDescription>Organization Revenue</CardDescription>
+            <CardDescription>Revenue</CardDescription>
           </CardHeader>
           <CardContent className="text-2xl font-bold">
             {money(totalSalesUsd + totalSubsUsd)}
@@ -139,8 +139,8 @@ export default function OrganizationDashboardPage() {
           <CardHeader className="pb-2">
             <CardDescription>
               {slug === "anime"
-                ? "Avg Anime Rating"
-                : "Tracked Stock Units"}
+                ? "Average Title Rating"
+                : "Total Stock Units"}
             </CardDescription>
           </CardHeader>
           <CardContent className="text-2xl font-bold">
@@ -156,10 +156,10 @@ export default function OrganizationDashboardPage() {
           <CardHeader className="pb-2">
             <CardDescription>
               {slug === "anime"
-                ? "Live Episodes Indexed"
+                ? "Episodes Available"
                 : slug === "manga"
-                  ? "Series Chapters Indexed"
-                  : "Size Variants"}
+                  ? "Published Chapters"
+                  : "Size Options"}
             </CardDescription>
           </CardHeader>
           <CardContent className="text-2xl font-bold">
@@ -178,15 +178,15 @@ export default function OrganizationDashboardPage() {
           <CardHeader>
             <CardTitle className="text-base">
               {slug === "anime"
-                ? "Anime Titles by Rating"
+                ? "Top Rated Anime Titles"
                 : slug === "manga"
-                  ? "Manga & LN Series by Published Chapters"
-                  : "Live Stock by Series / IP"}
+                  ? "Series by Published Chapters"
+                  : "Inventory by Series"}
             </CardTitle>
             <CardDescription>
               {isLive
-                ? `Pulled directly from ${org.connector.supabaseUrl || "Supabase"}`
-                : "Synced via Loxada Data Warehouse staging"}
+                ? `Synced directly from ${org.name}`
+                : "Waiting for connection setup"}
             </CardDescription>
           </CardHeader>
           <CardContent>
@@ -237,7 +237,9 @@ export default function OrganizationDashboardPage() {
                       <td className="py-2 pr-3 text-muted-foreground">
                         {p.category}
                       </td>
-                      <td className="py-2 pr-3">{money(p.priceUsd)}</td>
+                      <td className="py-2 pr-3">
+                        {slug === "anime" ? "Subscription" : money(p.priceUsd)}
+                      </td>
                       <td className="py-2 text-right font-mono">
                         {slug === "anime" ? p.formatOrSize : p.stockQty}
                       </td>
@@ -255,10 +257,10 @@ export default function OrganizationDashboardPage() {
         <CardHeader>
           <CardTitle className="text-base">
             {slug === "anime"
-              ? "Anime Engagement & Subscription Marts"
+              ? "Anime Catalog Activity"
               : slug === "manga"
-                ? "Manga & Light Novel Series Engagement & Orders"
-                : "Recent Organization Transactions"}
+                ? "Recent Manga & Light Novel Orders"
+                : "Recent Orders"}
           </CardTitle>
         </CardHeader>
         <CardContent>
@@ -283,7 +285,9 @@ export default function OrganizationDashboardPage() {
                         {e.followsOrFavorites.toLocaleString()}
                       </td>
                       <td className="py-2 pr-3">
-                        <Badge variant="outline">{e.source || "live"}</Badge>
+                        <Badge variant="outline">
+                          {e.source === "live_supabase" ? "Live" : "Synced"}
+                        </Badge>
                       </td>
                       <td className="py-2 text-right font-semibold">
                         {e.rating}/10

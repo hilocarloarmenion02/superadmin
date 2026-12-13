@@ -21,6 +21,7 @@ export default function TransactionsPage() {
   const [orgFilter, setOrgFilter] = useState("all");
   const [statusFilter, setStatusFilter] = useState("all");
   const [selectedTx, setSelectedTx] = useState<UnifiedTransaction | null>(null);
+  const [visibleCount, setVisibleCount] = useState(100);
 
   const filtered = useMemo(() => {
     const q = search.toLowerCase().trim();
@@ -89,11 +90,10 @@ export default function TransactionsPage() {
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="text-2xl font-bold tracking-tight">
-            Transaction &amp; Sales Management
+            Orders &amp; Sales
           </h1>
           <p className="text-sm text-muted-foreground">
-            Consolidated order &amp; line-item sales stream feeding{" "}
-            <code>fact_sales</code> across Loxada organizations.
+            All customer orders and line items across your three businesses.
           </p>
         </div>
         <Button variant="outline" onClick={exportCsv} className="gap-1.5">
@@ -104,7 +104,7 @@ export default function TransactionsPage() {
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
         <Card>
           <CardHeader className="pb-2">
-            <CardDescription>Filtered Sales Volume</CardDescription>
+            <CardDescription>Total Sales Volume</CardDescription>
           </CardHeader>
           <CardContent className="text-2xl font-bold">
             {money(totalVolume)}
@@ -112,7 +112,7 @@ export default function TransactionsPage() {
         </Card>
         <Card>
           <CardHeader className="pb-2">
-            <CardDescription>Transactions Count</CardDescription>
+            <CardDescription>Order Items</CardDescription>
           </CardHeader>
           <CardContent className="text-2xl font-bold">
             {filtered.length}
@@ -120,7 +120,7 @@ export default function TransactionsPage() {
         </Card>
         <Card>
           <CardHeader className="pb-2">
-            <CardDescription>Average Line Value</CardDescription>
+            <CardDescription>Average Item Value</CardDescription>
           </CardHeader>
           <CardContent className="text-2xl font-bold">
             {money(avgOrder)}
@@ -130,7 +130,7 @@ export default function TransactionsPage() {
 
       <Card>
         <CardHeader className="pb-3">
-          <CardTitle className="text-base">Transaction Ledger</CardTitle>
+          <CardTitle className="text-base">Order History</CardTitle>
         </CardHeader>
         <CardContent className="space-y-4">
           <div className="flex flex-wrap gap-3">
@@ -184,7 +184,7 @@ export default function TransactionsPage() {
                 </tr>
               </thead>
               <tbody>
-                {filtered.map((tx) => (
+                {filtered.slice(0, visibleCount).map((tx) => (
                   <tr
                     key={tx.id}
                     onClick={() => setSelectedTx(tx)}
@@ -214,6 +214,30 @@ export default function TransactionsPage() {
               </tbody>
             </table>
           </div>
+          {filtered.length > visibleCount && (
+            <div className="flex items-center justify-between pt-2 text-xs text-muted-foreground">
+              <span>
+                Showing {Math.min(visibleCount, filtered.length)} of{" "}
+                {filtered.length} order items
+              </span>
+              <div className="flex gap-2">
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={() => setVisibleCount((v) => v + 100)}
+                >
+                  Show 100 more
+                </Button>
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  onClick={() => setVisibleCount(filtered.length)}
+                >
+                  Show all
+                </Button>
+              </div>
+            </div>
+          )}
         </CardContent>
       </Card>
 

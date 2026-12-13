@@ -96,6 +96,11 @@ interface MangaSeriesViewRow {
   views: number;
 }
 
+interface MangaSeriesFollowRow {
+  id: number;
+  series_id: number;
+}
+
 interface MangaReviewRow {
   id: number;
   series_id?: number | null;
@@ -165,6 +170,37 @@ async function fetchSupabaseRest<T>(
       error: err instanceof Error ? err.message : "Network error",
     };
   }
+}
+
+async function fetchSupabaseRestAll<T>(
+  baseUrl: string,
+  apiKey: string,
+  basePath: string,
+  pageSize = 1000,
+  maxRows = 5000,
+): Promise<{ ok: boolean; status: number; data: T[] | null; error?: string }> {
+  const all: T[] = [];
+  let offset = 0;
+  let lastStatus = 200;
+
+  while (offset < maxRows) {
+    const sep = basePath.includes("?") ? "&" : "?";
+    const res = await fetchSupabaseRest<T>(
+      baseUrl,
+      apiKey,
+      `${basePath}${sep}limit=${pageSize}&offset=${offset}`,
+    );
+    if (!res.ok || !res.data) {
+      if (offset === 0) return res;
+      break;
+    }
+    lastStatus = res.status;
+    all.push(...res.data);
+    if (res.data.length < pageSize) break;
+    offset += pageSize;
+  }
+
+  return { ok: true, status: lastStatus, data: all };
 }
 
 export async function extractMangaLive(
@@ -374,51 +410,89 @@ export async function extractMangaLive(
     });
   }
 
-  // Probe orders, order_items, series_views, reviews, profiles
-  const [ordersRes, orderItemsRes, viewsRes, reviewsRes, profilesRes] =
+  // Probe orders, order_items, series_views, series_follows, reviews, profiles
+  const [ordersRes, orderItemsRes, viewsRes, followsRes, reviewsRes, profilesRes] =
     await Promise.all([
-      fetchSupabaseRest<MangaOrderRow>(
+      fetchSupabaseRestAll<MangaOrderRow>(
         url,
         key,
-        "orders?select=id,order_number,user_id,total,payment_method,payment_status,order_status,recipient,created_at&order=created_at.desc&limit=100",
+        "orders?select=id,order_number,user_id,total,payment_method,payment_status,order_status,recipient,created_at&order=id.desc",
       ),
-      fetchSupabaseRest<MangaOrderItemRow>(
+      fetchSupabaseRestAll<MangaOrderItemRow>(
         url,
         key,
-        "order_items?select=id,order_id,product_id,title_snapshot,quantity,unit_price,edition&limit=300",
+        "order_items?select=id,order_id,product_id,title_snapshot,quantity,unit_price,edition&order=order_id.desc",
       ),
       fetchSupabaseRest<MangaSeriesViewRow>(
         url,
         key,
-        "series_views?select=id,series_id,view_date,views&limit=500",
+        "series_views?select=id,series_id,view_date,views&limit=1000",
+      ),
+      fetchSupabaseRestAll<MangaSeriesFollowRow>(
+        url,
+        key,
+        "series_follows?select=id,series_id&order=id.asc",
       ),
       fetchSupabaseRest<MangaReviewRow>(
         url,
         key,
-        "reviews?select=id,series_id,product_id,rating,created_at&limit=300",
+        "reviews?select=id,series_id,product_id,rating,created_at&limit=500",
       ),
-      fetchSupabaseRest<MangaProfileRow>(
+      fetchSupabaseRestAll<MangaProfileRow>(
         url,
         key,
-        "profiles?select=id,display_name,email,role,status,created_at&limit=100",
+        "profiles?select=id,display_name,email,role,status,created_at&order=created_at.desc",
+        1000,
+        3000,
       ),
     ]);
 
-  const ordersLiveAccessible = Boolean(
-    ordersRes.ok && ordersRes.data && ordersRes.data.length > 0,
-  );
+  const rawOrders = ordersRes.ok && ordersRes.data ? ordersRes.data : [];
+  const rawProfiles = profilesRes.ok && profilesRes.data ? profilesRes.data : [];
+  const ordersLiveAccessible = Boolean(ordersRes.ok && rawOrders.length > 0);
   const transactions: UnifiedTransaction[] = [];
   const customers: UnifiedCustomer[] = [];
 
-  if (ordersLiveAccessible && ordersRes.data) {
-    const orderMap = new Map(ordersRes.data.map((o) => [o.id, o]));
+  const profileMap = new Map(rawProfiles.map((p) => [p.id, p]));
+  const ordersByUser = new Map<string, MangaOrderRow[]>();
+  for (const ord of rawOrders) {
+    const arr = ordersByUser.get(ord.user_id) ?? [];
+    arr.push(ord);
+    ordersByUser.set(ord.user_id, arr);
+  }
+
+  const mapPaymentStatus = (
+    status: string,
+  ): UnifiedTransaction["paymentStatus"] =>
+    status === "paid"
+      ? "paid"
+      : status === "refunded"
+        ? "refunded"
+        : status === "failed"
+          ? "failed"
+          : "pending";
+
+  const mapOrderStatus = (status: string): UnifiedTransaction["txStatus"] =>
+    status === "delivered"
+      ? "completed"
+      : status === "shipped"
+        ? "shipped"
+        : status === "cancelled"
+          ? "cancelled"
+          : "processing";
+
+  if (ordersLiveAccessible) {
+    const orderMap = new Map(rawOrders.map((o) => [o.id, o]));
     const items =
       orderItemsRes.ok && orderItemsRes.data ? orderItemsRes.data : [];
+    const ordersWithItems = new Set<number>();
 
     for (const item of items) {
       const ord = orderMap.get(item.order_id);
       if (!ord) continue;
+      ordersWithItems.add(ord.id);
       const prod = prodMap.get(item.product_id);
+      const prof = profileMap.get(ord.user_id);
       const unitUsd = toUsdBase(item.unit_price);
       const qty = Number(item.quantity ?? 1);
       transactions.push({
@@ -427,8 +501,12 @@ export async function extractMangaLive(
         orgSlug: "manga",
         orgName: "Manga & Light Novel",
         customerId: ord.user_id,
-        customerName: ord.recipient || `Reader ${ord.user_id.slice(0, 8)}`,
-        customerEmail: `${ord.user_id.slice(0, 8)}@manga.loxada.com`,
+        customerName:
+          ord.recipient ||
+          prof?.display_name ||
+          `Reader ${ord.user_id.slice(0, 8)}`,
+        customerEmail:
+          prof?.email || `${ord.user_id.slice(0, 8)}@manga.loxada.com`,
         titleName:
           prod?.title.replace(/\s+Vol\.\s*\d+.*$/i, "").trim() ||
           item.title_snapshot ||
@@ -438,61 +516,107 @@ export async function extractMangaLive(
         unitPriceUsd: unitUsd,
         totalAmountUsd: Number((unitUsd * qty).toFixed(2)),
         paymentMethod: ord.payment_method || "gcash",
-        paymentStatus:
-          ord.payment_status === "paid"
-            ? "paid"
-            : ord.payment_status === "refunded"
-              ? "refunded"
-              : ord.payment_status === "failed"
-                ? "failed"
-                : "pending",
-        txStatus:
-          ord.order_status === "delivered"
-            ? "completed"
-            : ord.order_status === "shipped"
-              ? "shipped"
-              : ord.order_status === "cancelled"
-                ? "cancelled"
-                : "processing",
+        paymentStatus: mapPaymentStatus(ord.payment_status),
+        txStatus: mapOrderStatus(ord.order_status),
         txDate: ord.created_at,
         source: "live_supabase",
       });
     }
 
-    if (profilesRes.ok && profilesRes.data) {
-      for (const prof of profilesRes.data) {
-        const uOrders = ordersRes.data.filter((o) => o.user_id === prof.id);
-        const spentUsd = uOrders.reduce((s, o) => s + toUsdBase(o.total), 0);
-        customers.push({
-          id: prof.id,
-          name: prof.display_name || "Manga Reader",
-          email: prof.email || `${prof.id.slice(0, 8)}@manga.loxada.com`,
-          primaryOrgSlug: "manga",
-          accountType: prof.role || "customer",
-          accountStatus: prof.status === "suspended" ? "suspended" : "active",
-          totalOrders: uOrders.length,
-          totalSpentUsd: Number(spentUsd.toFixed(2)),
-          lastActivityAt: uOrders[0]?.created_at || prof.created_at,
-          rfmSegment:
-            spentUsd > 120 ? "Champions" : spentUsd > 40 ? "Loyal" : "Potential",
-        });
-      }
+    // Fallback for orders without matching order_items
+    for (const ord of rawOrders) {
+      if (ordersWithItems.has(ord.id)) continue;
+      const prof = profileMap.get(ord.user_id);
+      const totalUsd = toUsdBase(ord.total);
+      transactions.push({
+        id: `manga-ord-${ord.id}`,
+        externalTxId: ord.order_number,
+        orgSlug: "manga",
+        orgName: "Manga & Light Novel",
+        customerId: ord.user_id,
+        customerName:
+          ord.recipient ||
+          prof?.display_name ||
+          `Reader ${ord.user_id.slice(0, 8)}`,
+        customerEmail:
+          prof?.email || `${ord.user_id.slice(0, 8)}@manga.loxada.com`,
+        titleName: "Manga & Light Novel Order",
+        productName: `Order ${ord.order_number}`,
+        quantity: 1,
+        unitPriceUsd: totalUsd,
+        totalAmountUsd: totalUsd,
+        paymentMethod: ord.payment_method || "gcash",
+        paymentStatus: mapPaymentStatus(ord.payment_status),
+        txStatus: mapOrderStatus(ord.order_status),
+        txDate: ord.created_at,
+        source: "live_supabase",
+      });
     }
+
+    qualityLogs.push({
+      id: "dq-manga-orders-ok",
+      organizationSlug: "manga",
+      severity: "info",
+      ruleName: "LIVE_ORDERS_EXTRACTION",
+      affectedTable: "orders, order_items",
+      recordsAffected: transactions.length,
+      message: `Extracted ${transactions.length} live Manga & Light Novel order line items from ${rawOrders.length} orders.`,
+      createdAt: now,
+    });
   } else {
     qualityLogs.push({
       id: "dq-manga-orders-rls",
       organizationSlug: "manga",
       severity: "warning",
       ruleName: "RLS_PRIVILEGE_GUARD",
-      affectedTable: "orders, order_items, profiles",
+      affectedTable: "orders, order_items",
       recordsAffected: 0,
       message:
-        "Manga orders/profiles returned 0 rows under current key (RLS-protected or empty). Add a secret/service_role key to extract live order & customer rows.",
+        "Manga orders returned 0 rows under current key (RLS-protected or empty). Add a secret/service_role key to extract live order rows.",
       createdAt: now,
     });
   }
 
-  // Engagement facts built directly from live manga_series + chapters + novel_chapters + series_views + reviews
+  // Extract customers independently of order count
+  if (rawProfiles.length > 0) {
+    for (const prof of rawProfiles) {
+      const uOrders = ordersByUser.get(prof.id) ?? [];
+      if (prof.role !== "customer" && uOrders.length === 0) continue;
+      const spentUsd = uOrders.reduce((s, o) => s + toUsdBase(o.total), 0);
+      customers.push({
+        id: prof.id,
+        name: prof.display_name || "Manga Reader",
+        email: prof.email || `${prof.id.slice(0, 8)}@manga.loxada.com`,
+        primaryOrgSlug: "manga",
+        accountType: prof.role || "customer",
+        accountStatus: prof.status === "suspended" ? "suspended" : "active",
+        totalOrders: uOrders.length,
+        totalSpentUsd: Number(spentUsd.toFixed(2)),
+        lastActivityAt: uOrders[0]?.created_at || prof.created_at,
+        rfmSegment:
+          spentUsd > 120
+            ? "Champions"
+            : spentUsd > 40
+              ? "Loyal"
+              : uOrders.length > 0
+                ? "Potential"
+                : "At-Risk",
+      });
+    }
+    customers.sort((a, b) => b.totalSpentUsd - a.totalSpentUsd);
+    qualityLogs.push({
+      id: "dq-manga-profiles-ok",
+      organizationSlug: "manga",
+      severity: "info",
+      ruleName: "LIVE_CUSTOMERS_EXTRACTION",
+      affectedTable: "profiles",
+      recordsAffected: customers.length,
+      message: `Extracted ${customers.length} live Manga & Light Novel customer profiles.`,
+      createdAt: now,
+    });
+  }
+
+  // Engagement facts built directly from live manga_series + chapters + novel_chapters + series_views + series_follows + reviews
   const chapterCountBySeries = new Map<number, number>();
   for (const ch of [...rawChapters, ...rawNovelChapters]) {
     chapterCountBySeries.set(
@@ -506,6 +630,15 @@ export async function extractMangaLive(
       viewsBySeries.set(
         v.series_id,
         (viewsBySeries.get(v.series_id) ?? 0) + Number(v.views ?? 0),
+      );
+    }
+  }
+  const followsBySeries = new Map<number, number>();
+  if (followsRes.ok && followsRes.data) {
+    for (const f of followsRes.data) {
+      followsBySeries.set(
+        f.series_id,
+        (followsBySeries.get(f.series_id) ?? 0) + 1,
       );
     }
   }
@@ -532,7 +665,7 @@ export async function extractMangaLive(
             titleSlug: s.slug || `series-${s.id}`,
             titleName: s.title,
             viewsCount: viewsBySeries.get(s.id) ?? 0,
-            followsOrFavorites: 0,
+            followsOrFavorites: followsBySeries.get(s.id) ?? 0,
             episodeOrChapterCount: chapterCountBySeries.get(s.id) ?? 0,
             rating: avgRat,
             recordedAt: s.created_at || now,

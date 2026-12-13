@@ -49,11 +49,10 @@ export default function UsersPage() {
     <div className="space-y-6">
       <div>
         <h1 className="text-2xl font-bold tracking-tight">
-          User, Staff &amp; Audit Log Management
+          Team Permissions &amp; Activity Log
         </h1>
         <p className="text-sm text-muted-foreground">
-          Role-Based Access Control (RBAC) across Company Owner, Org Admins,
-          BI Analysts, and Staff + Governance Audit Trail (Topic 8).
+          Manage access roles across owners, division leads, analysts, and staff, plus view recent admin activity.
         </p>
       </div>
 
@@ -102,10 +101,10 @@ export default function UsersPage() {
                           }
                           className="rounded border bg-background px-2 py-1 text-xs"
                         >
-                          <option value="superadmin">superadmin</option>
-                          <option value="org_admin">org_admin</option>
-                          <option value="analyst">analyst</option>
-                          <option value="staff">staff</option>
+                          <option value="superadmin">Owner (Superadmin)</option>
+                          <option value="org_admin">Division Lead</option>
+                          <option value="analyst">Analyst</option>
+                          <option value="staff">Staff</option>
                         </select>
                       </td>
                       <td className="py-2.5 pr-3">
@@ -169,11 +168,10 @@ export default function UsersPage() {
         <CardHeader>
           <CardTitle className="text-base flex items-center gap-2">
             <Shield className="h-4 w-4 text-emerald-500" />
-            Governance &amp; Admin Audit Log
+            Activity &amp; Change Log
           </CardTitle>
           <CardDescription>
-            Tracks all Superadmin mutations, connector edits, ETL runs, and
-            write-through proxy calls.
+            Records team role updates, catalog edits, connection changes, and data refreshes.
           </CardDescription>
         </CardHeader>
         <CardContent>
