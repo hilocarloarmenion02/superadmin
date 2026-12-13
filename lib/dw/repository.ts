@@ -3,6 +3,7 @@ import { runLoxadaEtlPipeline } from "@/lib/dw/etl";
 import {
   computeAssociationRules,
   computeSalesForecast,
+  generateLivePrescriptiveDecisions,
 } from "@/lib/dw/mining";
 import { createClient } from "@/lib/supabase/server";
 import {
@@ -296,19 +297,23 @@ export async function getWorkspaceSnapshot(): Promise<LoxadaWorkspaceSnapshot> {
         }));
       }
 
+      const dbDecisionsMap = new Map<string, PrescriptiveDecision>();
       if (decRes.data && decRes.data.length > 0) {
-        decisions = decRes.data.map((d) => ({
-          id: d.id,
-          title: d.title,
-          category: d.category,
-          targetOrgSlug: d.target_org_slug,
-          supportingMetrics:
-            (d.supporting_metrics as Record<string, string | number>) || {},
-          recommendationText: d.recommendation_text,
-          status: d.status,
-          decidedAt: d.decided_at ?? undefined,
-        }));
+        for (const d of decRes.data) {
+          dbDecisionsMap.set(d.id, {
+            id: d.id,
+            title: d.title,
+            category: d.category,
+            targetOrgSlug: d.target_org_slug,
+            supportingMetrics:
+              (d.supporting_metrics as Record<string, string | number>) || {},
+            recommendationText: d.recommendation_text,
+            status: d.status,
+            decidedAt: d.decided_at ?? undefined,
+          });
+        }
       }
+      decisions = Array.from(dbDecisionsMap.values());
     }
   } catch {
     schemaMigrated = false;
@@ -422,6 +427,32 @@ export async function getWorkspaceSnapshot(): Promise<LoxadaWorkspaceSnapshot> {
     etlBundle.subscriptionFacts,
   );
   const associationRules = computeAssociationRules(etlBundle.transactions);
+
+  // Merge live threshold-generated decisions with any persisted user statuses
+  const liveGeneratedDecisions = generateLivePrescriptiveDecisions(
+    etlBundle.variants,
+    etlBundle.transactions,
+    etlBundle.subscriptionFacts,
+    etlBundle.engagementFacts,
+  );
+  const savedDecisionById = new Map(decisions.map((d) => [d.id, d]));
+  const mergedDecisions: PrescriptiveDecision[] = liveGeneratedDecisions.map(
+    (liveDec) => {
+      const saved = savedDecisionById.get(liveDec.id);
+      if (!saved) return liveDec;
+      return {
+        ...liveDec,
+        status: saved.status,
+        decidedAt: saved.decidedAt,
+      };
+    },
+  );
+  for (const saved of decisions) {
+    if (!mergedDecisions.some((d) => d.id === saved.id)) {
+      mergedDecisions.push(saved);
+    }
+  }
+  decisions = mergedDecisions;
 
   const dwTableNames = [
     "dim_organization",

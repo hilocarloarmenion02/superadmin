@@ -1,7 +1,7 @@
 "use client";
 
 import { useWorkspace } from "@/components/loxada/admin-shell";
-import { BarChartSvg } from "@/components/loxada/charts";
+import { HorizontalRankBarSvg } from "@/components/loxada/charts";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -11,6 +11,7 @@ import {
   CardHeader,
   CardTitle,
 } from "@/components/ui/card";
+import { isRealizedTransaction } from "@/lib/dw/olap";
 import { ArrowLeft, Plus } from "lucide-react";
 import Link from "next/link";
 import { useParams } from "next/navigation";
@@ -26,12 +27,12 @@ export default function OrganizationDashboardPage() {
       <div className="space-y-4">
         <Link href="/orgs">
           <Button variant="outline" size="sm" className="gap-1.5">
-            <ArrowLeft className="h-4 w-4" /> Back to Organizations
+            <ArrowLeft className="h-4 w-4" /> Back to Connections
           </Button>
         </Link>
         <Card>
           <CardContent className="p-6 text-sm text-muted-foreground">
-            Organization &ldquo;{slug}&rdquo; not found.
+            Business unit &ldquo;{slug}&rdquo; not found.
           </CardContent>
         </Card>
       </div>
@@ -48,44 +49,58 @@ export default function OrganizationDashboardPage() {
     (e) => e.orgSlug === slug,
   );
 
-  const totalSalesUsd = orgTransactions.reduce(
-    (s, t) => s + t.totalAmountUsd,
-    0,
-  );
+  const realizedSalesUsd = orgTransactions
+    .filter(isRealizedTransaction)
+    .reduce((s, t) => s + t.totalAmountUsd, 0);
+  const cancelledCount = orgTransactions.filter(
+    (t) => !isRealizedTransaction(t),
+  ).length;
   const totalSubsUsd = orgSubs.reduce((s, f) => s + f.mrrUsd, 0);
+  const activeSubsCount = orgSubs.reduce((s, f) => s + f.activeCount, 0);
   const totalStock = orgProducts.reduce((s, p) => s + p.stockQty, 0);
-
   const isLive = org.connector.hasKey;
 
   const chartData =
     slug === "anime"
-      ? orgEngagement.slice(0, 8).map((e) => ({
-          label: e.titleName,
-          subLabel: `${e.episodeOrChapterCount} ep`,
-          value: e.rating,
-        }))
-      : slug === "manga"
-        ? orgEngagement.slice(0, 8).map((e) => ({
+      ? [...orgEngagement]
+          .sort((a, b) => b.rating - a.rating)
+          .slice(0, 8)
+          .map((e) => ({
             label: e.titleName,
-            subLabel: `${e.episodeOrChapterCount} ch`,
-            value: e.episodeOrChapterCount,
+            subLabel: `${e.episodeOrChapterCount} ep`,
+            value: e.rating,
           }))
+      : slug === "manga"
+        ? [...orgEngagement]
+            .sort((a, b) => b.followsOrFavorites - a.followsOrFavorites)
+            .slice(0, 8)
+            .map((e) => ({
+              label: e.titleName,
+              subLabel: `${e.episodeOrChapterCount} ch`,
+              value: e.followsOrFavorites,
+            }))
         : Array.from(
-            orgProducts.reduce((map, p) => {
-              const k = p.seriesTitle || "Other";
-              map.set(k, (map.get(k) ?? 0) + p.stockQty);
-              return map;
-            }, new Map<string, number>()),
+            orgTransactions
+              .filter(isRealizedTransaction)
+              .reduce((map, t) => {
+                const k = t.titleName || "Other";
+                map.set(k, (map.get(k) ?? 0) + t.totalAmountUsd);
+                return map;
+              }, new Map<string, number>()),
           )
-            .slice(0, 7)
-            .map(([label, value]) => ({ label, value }));
+            .sort((a, b) => b[1] - a[1])
+            .slice(0, 8)
+            .map(([label, value]) => ({
+              label,
+              value: Number(value.toFixed(2)),
+            }));
 
   return (
     <div className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="space-y-1">
           <div className="flex items-center gap-2">
-            <Link href="/orgs">
+            <Link href="/dashboard">
               <Button variant="ghost" size="sm" className="px-2">
                 <ArrowLeft className="h-4 w-4" />
               </Button>
@@ -104,12 +119,13 @@ export default function OrganizationDashboardPage() {
         <div className="flex flex-wrap gap-2">
           <Link href={`/products/new?org=${org.slug}`}>
             <Button size="sm" className="gap-1.5">
-              <Plus className="h-4 w-4" /> Add {org.code} Product
+              <Plus className="h-4 w-4" />{" "}
+              {slug === "anime" ? "Add Anime Title" : `Add ${org.code} Item`}
             </Button>
           </Link>
           <Link href="/reports">
             <Button size="sm" variant="outline">
-              Org Reports
+              Executive Reports
             </Button>
           </Link>
         </div>
@@ -119,22 +135,39 @@ export default function OrganizationDashboardPage() {
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
         <Card>
           <CardHeader className="pb-2">
-            <CardDescription>Revenue</CardDescription>
+            <CardDescription>
+              {slug === "anime"
+                ? "Monthly Recurring Revenue (MRR)"
+                : "Realized Store Revenue"}
+            </CardDescription>
           </CardHeader>
-          <CardContent className="text-2xl font-bold">
-            {money(totalSalesUsd + totalSubsUsd)}
+          <CardContent>
+            <div className="text-2xl font-bold">
+              {money(slug === "anime" ? totalSubsUsd : realizedSalesUsd)}
+            </div>
+            <p className="text-xs text-muted-foreground mt-1">
+              {slug === "anime"
+                ? `${money(realizedSalesUsd)} collected via approved payments`
+                : `${cancelledCount} cancelled / failed items excluded`}
+            </p>
           </CardContent>
         </Card>
+
         <Card>
           <CardHeader className="pb-2">
             <CardDescription>
-              {slug === "anime" ? "Anime Catalog Titles" : "Catalog Products"}
+              {slug === "anime"
+                ? "Active Subscribers"
+                : "Catalog Products"}
             </CardDescription>
           </CardHeader>
           <CardContent className="text-2xl font-bold">
-            {orgProducts.length}
+            {slug === "anime"
+              ? activeSubsCount.toLocaleString()
+              : orgProducts.length.toLocaleString()}
           </CardContent>
         </Card>
+
         <Card>
           <CardHeader className="pb-2">
             <CardDescription>
@@ -152,25 +185,152 @@ export default function OrganizationDashboardPage() {
               : totalStock.toLocaleString()}
           </CardContent>
         </Card>
+
         <Card>
           <CardHeader className="pb-2">
             <CardDescription>
               {slug === "anime"
-                ? "Episodes Available"
+                ? "Streaming Titles & Episodes"
                 : slug === "manga"
-                  ? "Published Chapters"
-                  : "Size Options"}
+                  ? "Series Follows"
+                  : "Size Variants"}
             </CardDescription>
           </CardHeader>
           <CardContent className="text-2xl font-bold">
-            {slug === "anime" || slug === "manga"
-              ? orgEngagement
-                  .reduce((s, e) => s + e.episodeOrChapterCount, 0)
-                  .toLocaleString()
-              : orgVariants.length}
+            {slug === "anime"
+              ? `${orgProducts.length} / ${orgEngagement.reduce((s, e) => s + e.episodeOrChapterCount, 0)} ep`
+              : slug === "manga"
+                ? orgEngagement
+                    .reduce((s, e) => s + e.followsOrFavorites, 0)
+                    .toLocaleString()
+                : orgVariants.length.toLocaleString()}
           </CardContent>
         </Card>
       </div>
+
+      {/* Anime Subscription Plans + Payment Requests */}
+      {slug === "anime" && (
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+          <Card>
+            <CardHeader>
+              <CardTitle className="text-base">
+                Subscription Cohorts by Plan
+              </CardTitle>
+              <CardDescription>
+                Active streaming plans across Free, Standard, and Premium tiers
+              </CardDescription>
+            </CardHeader>
+            <CardContent>
+              {orgSubs.length === 0 ? (
+                <p className="text-xs text-muted-foreground">
+                  No subscription records available yet.
+                </p>
+              ) : (
+                <div className="overflow-x-auto">
+                  <table className="w-full text-xs">
+                    <thead>
+                      <tr className="border-b text-left text-muted-foreground">
+                        <th className="py-2 pr-3">Plan Tier</th>
+                        <th className="py-2 pr-3 text-right">Total</th>
+                        <th className="py-2 pr-3 text-right">Active</th>
+                        <th className="py-2 pr-3 text-right">Expiring (7d)</th>
+                        <th className="py-2 text-right">Monthly MRR</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {orgSubs.map((s) => (
+                        <tr key={s.id} className="border-b last:border-0">
+                          <td className="py-2 pr-3 font-medium capitalize">
+                            {s.subscriptionType}
+                          </td>
+                          <td className="py-2 pr-3 text-right font-mono">
+                            {s.subscriptionCount}
+                          </td>
+                          <td className="py-2 pr-3 text-right font-mono">
+                            {s.activeCount}
+                          </td>
+                          <td className="py-2 pr-3 text-right font-mono">
+                            {s.expiringSoonCount ?? 0}
+                          </td>
+                          <td className="py-2 text-right font-semibold">
+                            {money(s.mrrUsd)}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </CardContent>
+          </Card>
+
+          <Card>
+            <CardHeader>
+              <CardTitle className="text-base">
+                Payment Verification Queue
+              </CardTitle>
+              <CardDescription>
+                Recent GCash, Maya, and bank-transfer subscription requests
+              </CardDescription>
+            </CardHeader>
+            <CardContent>
+              {orgTransactions.length === 0 ? (
+                <p className="text-xs text-muted-foreground">
+                  No payment requests recorded yet.
+                </p>
+              ) : (
+                <div className="overflow-x-auto">
+                  <table className="w-full text-xs">
+                    <thead>
+                      <tr className="border-b text-left text-muted-foreground">
+                        <th className="py-2 pr-3">Reference</th>
+                        <th className="py-2 pr-3">Plan</th>
+                        <th className="py-2 pr-3">Method</th>
+                        <th className="py-2 pr-3">Status</th>
+                        <th className="py-2 text-right">Amount</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {orgTransactions.slice(0, 10).map((tx) => (
+                        <tr key={tx.id} className="border-b last:border-0">
+                          <td className="py-2 pr-3 font-mono">
+                            {tx.externalTxId}
+                          </td>
+                          <td className="py-2 pr-3 capitalize">{tx.titleName}</td>
+                          <td className="py-2 pr-3 uppercase text-[10px]">
+                            {tx.paymentMethod}
+                          </td>
+                          <td className="py-2 pr-3">
+                            <Badge
+                              variant={
+                                tx.paymentStatus === "paid"
+                                  ? "default"
+                                  : tx.paymentStatus === "pending"
+                                    ? "secondary"
+                                    : "outline"
+                              }
+                              className="capitalize text-[10px]"
+                            >
+                              {tx.paymentStatus === "paid"
+                                ? "approved"
+                                : tx.paymentStatus === "failed"
+                                  ? "rejected"
+                                  : tx.paymentStatus}
+                            </Badge>
+                          </td>
+                          <td className="py-2 text-right font-semibold">
+                            {money(tx.totalAmountUsd)}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </CardContent>
+          </Card>
+        </div>
+      )}
 
       {/* Chart + Catalog */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
@@ -180,8 +340,8 @@ export default function OrganizationDashboardPage() {
               {slug === "anime"
                 ? "Top Rated Anime Titles"
                 : slug === "manga"
-                  ? "Series by Published Chapters"
-                  : "Inventory by Series"}
+                  ? "Most Followed Manga & LN Series"
+                  : "Top Merchandise Series by Sales"}
             </CardTitle>
             <CardDescription>
               {isLive
@@ -190,14 +350,21 @@ export default function OrganizationDashboardPage() {
             </CardDescription>
           </CardHeader>
           <CardContent>
-            <BarChartSvg
+            <HorizontalRankBarSvg
               data={chartData}
+              valueFormatter={
+                slug === "merchandise"
+                  ? (v) => money(v)
+                  : slug === "anime"
+                    ? (v) => `${v}/10`
+                    : (v) => `${v.toLocaleString()} follows`
+              }
               barColorClass={
                 slug === "merchandise"
-                  ? "fill-emerald-500"
+                  ? "bg-emerald-500"
                   : slug === "anime"
-                    ? "fill-indigo-500"
-                    : "fill-amber-500"
+                    ? "bg-indigo-500"
+                    : "bg-amber-500"
               }
             />
           </CardContent>
@@ -205,9 +372,9 @@ export default function OrganizationDashboardPage() {
 
         <Card>
           <CardHeader>
-            <CardTitle className="text-base">Top Catalog Items</CardTitle>
+            <CardTitle className="text-base">Catalog Highlights</CardTitle>
             <CardDescription>
-              Active records synced under {org.name}
+              Active items synced under {org.name}
             </CardDescription>
           </CardHeader>
           <CardContent>
@@ -252,7 +419,7 @@ export default function OrganizationDashboardPage() {
         </Card>
       </div>
 
-      {/* Bottom Table: Grounded strictly in real dept tables */}
+      {/* Bottom Table */}
       <Card>
         <CardHeader>
           <CardTitle className="text-base">
@@ -260,7 +427,7 @@ export default function OrganizationDashboardPage() {
               ? "Anime Catalog Activity"
               : slug === "manga"
                 ? "Recent Manga & Light Novel Orders"
-                : "Recent Orders"}
+                : "Recent Merchandise Orders"}
           </CardTitle>
         </CardHeader>
         <CardContent>
@@ -272,7 +439,7 @@ export default function OrganizationDashboardPage() {
                     <th className="py-2 pr-3">Anime Title</th>
                     <th className="py-2 pr-3">Episodes</th>
                     <th className="py-2 pr-3">Favorites</th>
-                    <th className="py-2 pr-3">Source</th>
+                    <th className="py-2 pr-3">Status</th>
                     <th className="py-2 text-right">Rating</th>
                   </tr>
                 </thead>
@@ -302,7 +469,7 @@ export default function OrganizationDashboardPage() {
               <table className="w-full text-xs">
                 <thead>
                   <tr className="border-b text-left text-muted-foreground">
-                    <th className="py-2 pr-3">TX ID</th>
+                    <th className="py-2 pr-3">Order ID</th>
                     <th className="py-2 pr-3">Customer</th>
                     <th className="py-2 pr-3">Item</th>
                     <th className="py-2 pr-3">Qty</th>
@@ -311,14 +478,22 @@ export default function OrganizationDashboardPage() {
                   </tr>
                 </thead>
                 <tbody>
-                  {orgTransactions.slice(0, 10).map((tx) => (
+                  {orgTransactions.slice(0, 12).map((tx) => (
                     <tr key={tx.id} className="border-b last:border-0">
                       <td className="py-2 pr-3 font-mono">{tx.externalTxId}</td>
                       <td className="py-2 pr-3">{tx.customerName}</td>
                       <td className="py-2 pr-3">{tx.productName}</td>
                       <td className="py-2 pr-3">{tx.quantity}</td>
                       <td className="py-2 pr-3">
-                        <Badge variant="outline">{tx.txStatus}</Badge>
+                        <Badge
+                          variant={
+                            tx.txStatus === "cancelled"
+                              ? "secondary"
+                              : "outline"
+                          }
+                        >
+                          {tx.txStatus}
+                        </Badge>
                       </td>
                       <td className="py-2 text-right font-semibold">
                         {money(tx.totalAmountUsd)}

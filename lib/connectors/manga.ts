@@ -86,6 +86,7 @@ interface MangaOrderItemRow {
   title_snapshot?: string | null;
   quantity: number;
   unit_price: number | string;
+  unit_cost?: number | string | null;
   edition: string;
 }
 
@@ -421,7 +422,7 @@ export async function extractMangaLive(
       fetchSupabaseRestAll<MangaOrderItemRow>(
         url,
         key,
-        "order_items?select=id,order_id,product_id,title_snapshot,quantity,unit_price,edition&order=order_id.desc",
+        "order_items?select=id,order_id,product_id,title_snapshot,quantity,unit_price,unit_cost,edition&order=order_id.desc",
       ),
       fetchSupabaseRest<MangaSeriesViewRow>(
         url,
@@ -494,6 +495,11 @@ export async function extractMangaLive(
       const prod = prodMap.get(item.product_id);
       const prof = profileMap.get(ord.user_id);
       const unitUsd = toUsdBase(item.unit_price);
+      const rawUnitCost = item.unit_cost ?? prod?.acquisition_cost;
+      const unitCostUsd =
+        rawUnitCost !== undefined && rawUnitCost !== null
+          ? toUsdBase(rawUnitCost)
+          : undefined;
       const qty = Number(item.quantity ?? 1);
       transactions.push({
         id: `manga-oi-${item.id}`,
@@ -514,6 +520,7 @@ export async function extractMangaLive(
         productName: `${item.title_snapshot || prod?.title || "Volume"} (${item.edition})`,
         quantity: qty,
         unitPriceUsd: unitUsd,
+        unitCostUsd,
         totalAmountUsd: Number((unitUsd * qty).toFixed(2)),
         paymentMethod: ord.payment_method || "gcash",
         paymentStatus: mapPaymentStatus(ord.payment_status),
@@ -655,23 +662,30 @@ export async function extractMangaLive(
 
   const engagementFacts: EngagementFactRecord[] =
     rawSeries.length > 0
-      ? rawSeries.slice(0, 20).map((s) => {
-          const rat = ratingAggBySeries.get(s.id);
-          const avgRat =
-            rat && rat.cnt > 0 ? Number((rat.sum / rat.cnt).toFixed(2)) : 0;
-          return {
-            id: `eng-manga-live-${s.id}`,
-            orgSlug: "manga",
-            titleSlug: s.slug || `series-${s.id}`,
-            titleName: s.title,
-            viewsCount: viewsBySeries.get(s.id) ?? 0,
-            followsOrFavorites: followsBySeries.get(s.id) ?? 0,
-            episodeOrChapterCount: chapterCountBySeries.get(s.id) ?? 0,
-            rating: avgRat,
-            recordedAt: s.created_at || now,
-            source: "live_supabase",
-          };
-        })
+      ? rawSeries
+          .map((s) => {
+            const rat = ratingAggBySeries.get(s.id);
+            const avgRat =
+              rat && rat.cnt > 0 ? Number((rat.sum / rat.cnt).toFixed(2)) : 0;
+            return {
+              id: `eng-manga-live-${s.id}`,
+              orgSlug: "manga" as const,
+              titleSlug: s.slug || `series-${s.id}`,
+              titleName: s.title,
+              viewsCount: viewsBySeries.get(s.id) ?? 0,
+              followsOrFavorites: followsBySeries.get(s.id) ?? 0,
+              episodeOrChapterCount: chapterCountBySeries.get(s.id) ?? 0,
+              rating: avgRat,
+              recordedAt: s.created_at || now,
+              source: "live_supabase" as const,
+            };
+          })
+          .sort(
+            (a, b) =>
+              b.followsOrFavorites +
+              b.episodeOrChapterCount -
+              (a.followsOrFavorites + a.episodeOrChapterCount),
+          )
       : [];
 
   return {

@@ -87,6 +87,7 @@ export interface UnifiedTransaction {
   productName: string;
   quantity: number;
   unitPriceUsd: number;
+  unitCostUsd?: number;
   totalAmountUsd: number;
   paymentMethod: string;
   paymentStatus: "paid" | "pending" | "refunded" | "failed";
@@ -128,6 +129,7 @@ export interface SubscriptionFactRecord {
   subscriptionType: string;
   subscriptionCount: number;
   activeCount: number;
+  expiringSoonCount?: number;
   mrrUsd: number;
   startedAt: string;
   source?: "live_supabase" | "staging";

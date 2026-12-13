@@ -409,20 +409,37 @@ export async function extractAnimeLive(
   if (subscriptionsLiveAccessible && subsRes.data) {
     const planGroups = new Map<
       string,
-      { total: number; active: number; latestAt: string; sampleUserId: string }
+      {
+        total: number;
+        active: number;
+        expiringSoon: number;
+        latestAt: string;
+        sampleUserId: string;
+      }
     >();
+
+    const nowMs = Date.now();
+    const sevenDaysMs = 7 * 24 * 60 * 60 * 1000;
 
     for (const sub of subsRes.data) {
       const planName = sub.plan || "Anime Streaming Plan";
       const existing = planGroups.get(planName) ?? {
         total: 0,
         active: 0,
+        expiringSoon: 0,
         latestAt: sub.created_at || now,
         sampleUserId: sub.user_id,
       };
       existing.total += 1;
-      if (!sub.status || sub.status.toLowerCase() === "active") {
+      const isActive = !sub.status || sub.status.toLowerCase() === "active";
+      if (isActive) {
         existing.active += 1;
+        if (sub.expires_at) {
+          const expMs = new Date(sub.expires_at).getTime();
+          if (expMs > nowMs && expMs - nowMs <= sevenDaysMs) {
+            existing.expiringSoon += 1;
+          }
+        }
       }
       if (sub.created_at && sub.created_at > existing.latestAt) {
         existing.latestAt = sub.created_at;
@@ -446,6 +463,7 @@ export async function extractAnimeLive(
         subscriptionType: planName,
         subscriptionCount: stats.total,
         activeCount: stats.active,
+        expiringSoonCount: stats.expiringSoon,
         mrrUsd: Number(
           ((stats.active * animePlanPricePhp(planName)) / 58).toFixed(2),
         ),

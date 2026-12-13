@@ -57,6 +57,9 @@ export function BarChartSvg({
             : d.value.toLocaleString();
           return (
             <g key={d.label}>
+              <title>
+                {d.label}: {display}
+              </title>
               <rect
                 x={x}
                 y={y}
@@ -221,10 +224,122 @@ export function ForecastLineChartSvg({
                   {valueFormatter(p.actualUsd ?? p.projectedUsd)}
                 </text>
               )}
+              <title>
+                {p.period}: {valueFormatter(p.actualUsd ?? p.projectedUsd)}
+              </title>
             </g>
           );
         })}
       </svg>
+    </div>
+  );
+}
+
+export function HorizontalRankBarSvg({
+  data,
+  valueFormatter,
+  barColorClass = "bg-indigo-500",
+}: {
+  data: { label: string; value: number; subLabel?: string }[];
+  valueFormatter?: (v: number) => string;
+  barColorClass?: string;
+}) {
+  if (data.length === 0) {
+    return (
+      <div className="h-44 flex items-center justify-center rounded-md border border-dashed text-xs text-muted-foreground">
+        No live data available yet.
+      </div>
+    );
+  }
+  const maxVal = Math.max(...data.map((d) => d.value), 1);
+
+  return (
+    <div className="space-y-2.5">
+      {data.map((item, idx) => {
+        const pct = Math.max(2, Math.round((item.value / maxVal) * 100));
+        const formatted = valueFormatter
+          ? valueFormatter(item.value)
+          : item.value.toLocaleString();
+        return (
+          <div key={`${item.label}-${idx}`} className="space-y-1 text-xs">
+            <div className="flex items-center justify-between gap-2">
+              <div className="truncate font-medium">
+                <span className="text-muted-foreground mr-1.5 font-mono">
+                  #{idx + 1}
+                </span>
+                {item.label}
+                {item.subLabel && (
+                  <span className="ml-1.5 text-[10px] text-muted-foreground font-normal">
+                    ({item.subLabel})
+                  </span>
+                )}
+              </div>
+              <span className="font-mono font-semibold shrink-0">
+                {formatted}
+              </span>
+            </div>
+            <div className="h-2 w-full rounded-full bg-muted overflow-hidden">
+              <div
+                className={`h-full rounded-full ${barColorClass}`}
+                style={{ width: `${pct}%` }}
+                title={`${item.label}: ${formatted}`}
+              />
+            </div>
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
+export function StackedShareBar({
+  segments,
+  valueFormatter,
+}: {
+  segments: { label: string; value: number; colorClass: string }[];
+  valueFormatter?: (v: number) => string;
+}) {
+  const total = segments.reduce((s, seg) => s + Math.max(0, seg.value), 0);
+  if (total <= 0) {
+    return (
+      <div className="text-xs text-muted-foreground">
+        No data recorded yet.
+      </div>
+    );
+  }
+
+  return (
+    <div className="space-y-2.5">
+      <div className="h-3 w-full rounded-full overflow-hidden flex bg-muted">
+        {segments.map((seg) => {
+          const pct = (Math.max(0, seg.value) / total) * 100;
+          if (pct <= 0) return null;
+          return (
+            <div
+              key={seg.label}
+              className={seg.colorClass}
+              style={{ width: `${pct.toFixed(1)}%` }}
+              title={`${seg.label}: ${pct.toFixed(1)}%`}
+            />
+          );
+        })}
+      </div>
+      <div className="flex flex-wrap gap-x-4 gap-y-1.5 text-xs">
+        {segments.map((seg) => {
+          const pct = ((Math.max(0, seg.value) / total) * 100).toFixed(1);
+          const display = valueFormatter
+            ? valueFormatter(seg.value)
+            : seg.value.toLocaleString();
+          return (
+            <div key={seg.label} className="flex items-center gap-1.5">
+              <span className={`h-2.5 w-2.5 rounded-sm ${seg.colorClass}`} />
+              <span className="text-muted-foreground">{seg.label}:</span>
+              <span className="font-medium">{display}</span>
+              <span className="text-muted-foreground">({pct}%)</span>
+            </div>
+          );
+        })}
+      </div>
     </div>
   );
 }

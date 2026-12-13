@@ -1,7 +1,12 @@
 "use client";
 
 import { useWorkspace } from "@/components/loxada/admin-shell";
-import { BarChartSvg, ForecastLineChartSvg } from "@/components/loxada/charts";
+import {
+  BarChartSvg,
+  ForecastLineChartSvg,
+  HorizontalRankBarSvg,
+  StackedShareBar,
+} from "@/components/loxada/charts";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -11,7 +16,13 @@ import {
   CardHeader,
   CardTitle,
 } from "@/components/ui/card";
-import { summarizeGalaxyFacts } from "@/lib/dw/olap";
+import {
+  computePeriodGrowthPct,
+  filterTransactionsByTimeframe,
+  isRealizedTransaction,
+  summarizeGalaxyFacts,
+  TimeframeKey,
+} from "@/lib/dw/olap";
 import {
   Activity,
   AlertTriangle,
@@ -23,16 +34,42 @@ import {
   Layers,
   Package,
   Sparkles,
+  TrendingDown,
+  TrendingUp,
   Users,
 } from "lucide-react";
 import Link from "next/link";
+import { useMemo, useState } from "react";
+
+const TIMEFRAME_OPTIONS: { id: TimeframeKey; label: string }[] = [
+  { id: "all", label: "All Time" },
+  { id: "ytd", label: "2026 YTD" },
+  { id: "90d", label: "Last 90 Days" },
+  { id: "30d", label: "Last 30 Days" },
+];
 
 export default function AdminDashboardPage() {
   const { snapshot, money } = useWorkspace();
-  const summary = summarizeGalaxyFacts(
-    snapshot.transactions,
-    snapshot.engagementFacts,
-    snapshot.subscriptionFacts,
+  const [timeframe, setTimeframe] = useState<TimeframeKey>("all");
+
+  const scopedTxs = useMemo(
+    () => filterTransactionsByTimeframe(snapshot.transactions, timeframe),
+    [snapshot.transactions, timeframe],
+  );
+
+  const summary = useMemo(
+    () =>
+      summarizeGalaxyFacts(
+        scopedTxs,
+        snapshot.engagementFacts,
+        snapshot.subscriptionFacts,
+      ),
+    [scopedTxs, snapshot.engagementFacts, snapshot.subscriptionFacts],
+  );
+
+  const growthPct = useMemo(
+    () => computePeriodGrowthPct(snapshot.transactions, timeframe),
+    [snapshot.transactions, timeframe],
   );
 
   const merchProducts = snapshot.products.filter(
@@ -45,20 +82,61 @@ export default function AdminDashboardPage() {
   const lowStockItems = snapshot.products.filter(
     (p) => p.reorderThreshold > 0 && p.stockQty <= p.reorderThreshold,
   );
+  const merchVariantOutOfStock = snapshot.variants.filter(
+    (v) => v.orgSlug === "merchandise" && v.stock <= 0,
+  ).length;
 
-  const revenueByOrg = snapshot.organizations.map((org) => {
-    const sales = snapshot.transactions
-      .filter((t) => t.orgSlug === org.slug)
-      .reduce((s, t) => s + t.totalAmountUsd, 0);
-    const subs = snapshot.subscriptionFacts
-      .filter((f) => f.orgSlug === org.slug)
-      .reduce((s, f) => s + f.mrrUsd, 0);
-    return {
-      label: org.code,
-      subLabel: org.name.split(" ")[0],
-      value: Number((sales + subs).toFixed(2)),
-    };
-  });
+  const revenueByOrg = useMemo(
+    () =>
+      snapshot.organizations.map((org) => {
+        const value =
+          org.slug === "anime"
+            ? snapshot.subscriptionFacts
+                .filter((f) => f.orgSlug === "anime")
+                .reduce((s, f) => s + f.mrrUsd, 0)
+            : scopedTxs
+                .filter(
+                  (t) => t.orgSlug === org.slug && isRealizedTransaction(t),
+                )
+                .reduce((s, t) => s + t.totalAmountUsd, 0);
+        return {
+          slug: org.slug,
+          label: org.code,
+          subLabel: org.name.split(" ")[0],
+          value: Number(value.toFixed(2)),
+        };
+      }),
+    [snapshot.organizations, snapshot.subscriptionFacts, scopedTxs],
+  );
+
+  const topSeries = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const tx of scopedTxs) {
+      if (tx.orgSlug === "anime" || !isRealizedTransaction(tx)) continue;
+      const key = tx.titleName || "Original IP";
+      map.set(key, (map.get(key) ?? 0) + tx.totalAmountUsd);
+    }
+    return Array.from(map.entries())
+      .map(([label, value]) => ({ label, value: Number(value.toFixed(2)) }))
+      .sort((a, b) => b.value - a.value)
+      .slice(0, 7);
+  }, [scopedTxs]);
+
+  const orderHealth = useMemo(() => {
+    let realized = 0;
+    let pending = 0;
+    let cancelled = 0;
+    for (const tx of scopedTxs) {
+      if (!isRealizedTransaction(tx)) {
+        cancelled += 1;
+      } else if (tx.txStatus === "processing" || tx.paymentStatus === "pending") {
+        pending += 1;
+      } else {
+        realized += 1;
+      }
+    }
+    return { realized, pending, cancelled };
+  }, [scopedTxs]);
 
   const pendingDecisions = snapshot.decisions.filter(
     (d) => d.status === "pending",
@@ -66,17 +144,34 @@ export default function AdminDashboardPage() {
 
   return (
     <div className="space-y-6">
+      {/* Header + Timeframe Pills */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="text-2xl font-bold tracking-tight">
             Company Overview
           </h1>
           <p className="text-sm text-muted-foreground">
-            Consolidated sales, subscriptions, inventory, and catalog performance for{" "}
+            Realized revenue, subscriber health, inventory risk, and catalog reach for{" "}
             {snapshot.settings.companyName}.
           </p>
         </div>
-        <div className="flex items-center gap-2">
+
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="flex items-center rounded-md border p-0.5 text-xs bg-card">
+            {TIMEFRAME_OPTIONS.map((opt) => (
+              <button
+                key={opt.id}
+                onClick={() => setTimeframe(opt.id)}
+                className={`px-2.5 py-1 rounded transition-colors ${
+                  timeframe === opt.id
+                    ? "bg-primary text-primary-foreground font-medium"
+                    : "text-muted-foreground hover:text-foreground"
+                }`}
+              >
+                {opt.label}
+              </button>
+            ))}
+          </div>
           <Link href="/olap">
             <Button variant="outline" size="sm">
               Sales Breakdown
@@ -88,80 +183,174 @@ export default function AdminDashboardPage() {
         </div>
       </div>
 
-      {/* 4 KPI Scorecards */}
+      {/* 4 Executive Scorecards */}
       <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
         <Card>
           <CardHeader className="pb-2 flex flex-row items-center justify-between">
-            <CardDescription>Total Revenue</CardDescription>
+            <CardDescription>Realized Revenue</CardDescription>
             <DollarSign className="h-4 w-4 text-emerald-500" />
           </CardHeader>
           <CardContent>
-            <div className="text-2xl font-bold">
-              {money(summary.combinedRevenueUsd)}
+            <div className="flex items-baseline gap-2">
+              <span className="text-2xl font-bold">
+                {money(summary.combinedRevenueUsd)}
+              </span>
+              {growthPct !== null && (
+                <Badge
+                  variant={growthPct >= 0 ? "default" : "secondary"}
+                  className="text-[10px] gap-0.5"
+                >
+                  {growthPct >= 0 ? (
+                    <TrendingUp className="h-3 w-3" />
+                  ) : (
+                    <TrendingDown className="h-3 w-3" />
+                  )}
+                  {growthPct >= 0 ? `+${growthPct}%` : `${growthPct}%`}
+                </Badge>
+              )}
             </div>
             <p className="text-xs text-muted-foreground mt-1">
-              Store sales {money(summary.salesRevUsd)} + Anime plans{" "}
+              Store sales {money(summary.storeSalesRevUsd)} + Anime MRR{" "}
               {money(summary.subMrrUsd)}
+              {summary.grossMarginPct !== null
+                ? ` • ${summary.grossMarginPct}% Manga margin`
+                : ""}
             </p>
           </CardContent>
         </Card>
 
         <Card>
           <CardHeader className="pb-2 flex flex-row items-center justify-between">
-            <CardDescription>Active Anime Plans</CardDescription>
+            <CardDescription>Anime Subscribers</CardDescription>
             <Users className="h-4 w-4 text-indigo-500" />
           </CardHeader>
           <CardContent>
             <div className="text-2xl font-bold">
-              {summary.activeSubs.toLocaleString()}
+              {summary.activeSubs.toLocaleString()} Active
             </div>
             <p className="text-xs text-muted-foreground mt-1">
-              Active streaming subscriptions on Anime
+              {summary.paidActiveSubs} paid plan{summary.paidActiveSubs === 1 ? "" : "s"} •{" "}
+              {summary.pendingAnimePaymentsCount > 0 ? (
+                <Link
+                  href="/orgs/anime"
+                  className="text-amber-600 dark:text-amber-400 font-medium hover:underline"
+                >
+                  {summary.pendingAnimePaymentsCount} payment awaiting review
+                </Link>
+              ) : (
+                `${money(summary.animeApprovedPayUsd)} collected`
+              )}
             </p>
           </CardContent>
         </Card>
 
         <Card>
           <CardHeader className="pb-2 flex flex-row items-center justify-between">
-            <CardDescription>Catalog Activity &amp; Ratings</CardDescription>
+            <CardDescription>Audience &amp; Catalog Reach</CardDescription>
             <Activity className="h-4 w-4 text-violet-500" />
           </CardHeader>
           <CardContent>
             <div className="text-2xl font-bold">
-              {summary.totalEpisodesOrChapters.toLocaleString()} Eps / Chs
+              {summary.totalFollowsAndFavorites.toLocaleString()} Follows
             </div>
             <p className="text-xs text-muted-foreground mt-1">
-              Avg Rating {summary.avgRating}/10 •{" "}
-              {summary.totalViews.toLocaleString()} Manga Views
+              {summary.totalEpisodesOrChapters.toLocaleString()} chapters &amp; episodes •{" "}
+              Avg {summary.avgRating}/10 rating
             </p>
           </CardContent>
         </Card>
 
         <Card>
           <CardHeader className="pb-2 flex flex-row items-center justify-between">
-            <CardDescription>Merchandise Inventory Value</CardDescription>
+            <CardDescription>Order Health &amp; Stock Risk</CardDescription>
             <Boxes className="h-4 w-4 text-amber-500" />
           </CardHeader>
           <CardContent>
             <div className="text-2xl font-bold">{money(merchStockValue)}</div>
             <p className="text-xs text-muted-foreground mt-1">
-              {merchProducts.length} active products •{" "}
               <span className="text-amber-600 dark:text-amber-400 font-medium">
-                {lowStockItems.length} low-stock alerts
-              </span>
+                {merchVariantOutOfStock} size stockouts
+              </span>{" "}
+              • {summary.cancelledCount.toLocaleString()} cancelled items
             </p>
           </CardContent>
         </Card>
       </div>
 
-      {/* Loxada Business Units */}
+      {/* Revenue Mix + Order Fulfillment Health */}
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+        <Card>
+          <CardHeader className="pb-3">
+            <CardTitle className="text-base">Revenue Mix Across Businesses</CardTitle>
+            <CardDescription>
+              Share of realized revenue across Manga, Anime MRR, and Merchandise
+            </CardDescription>
+          </CardHeader>
+          <CardContent>
+            <StackedShareBar
+              valueFormatter={(v) => money(v)}
+              segments={[
+                {
+                  label: "Manga & LN",
+                  value:
+                    revenueByOrg.find((r) => r.slug === "manga")?.value ?? 0,
+                  colorClass: "bg-amber-500",
+                },
+                {
+                  label: "Anime (MRR)",
+                  value:
+                    revenueByOrg.find((r) => r.slug === "anime")?.value ?? 0,
+                  colorClass: "bg-indigo-500",
+                },
+                {
+                  label: "Merchandise",
+                  value:
+                    revenueByOrg.find((r) => r.slug === "merchandise")?.value ??
+                    0,
+                  colorClass: "bg-emerald-500",
+                },
+              ]}
+            />
+          </CardContent>
+        </Card>
+
+        <Card>
+          <CardHeader className="pb-3">
+            <CardTitle className="text-base">Order Fulfillment Health</CardTitle>
+            <CardDescription>
+              Completed/shipped items vs pending review vs cancelled/rejected
+            </CardDescription>
+          </CardHeader>
+          <CardContent>
+            <StackedShareBar
+              segments={[
+                {
+                  label: "Fulfilled / Paid",
+                  value: orderHealth.realized,
+                  colorClass: "bg-emerald-500",
+                },
+                {
+                  label: "Pending",
+                  value: orderHealth.pending,
+                  colorClass: "bg-amber-500",
+                },
+                {
+                  label: "Cancelled / Rejected",
+                  value: orderHealth.cancelled,
+                  colorClass: "bg-rose-500",
+                },
+              ]}
+            />
+          </CardContent>
+        </Card>
+      </div>
+
+      {/* Business Units */}
       <Card>
         <CardHeader>
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
-              <CardTitle className="text-base">
-                Your Business Units
-              </CardTitle>
+              <CardTitle className="text-base">Your Business Units</CardTitle>
               <CardDescription>
                 Live performance across Manga &amp; Light Novel, Anime Streaming, and Merchandise.
               </CardDescription>
@@ -179,12 +368,8 @@ export default function AdminDashboardPage() {
               const orgProducts = snapshot.products.filter(
                 (p) => p.orgSlug === org.slug,
               );
-              const orgSales = snapshot.transactions
-                .filter((t) => t.orgSlug === org.slug)
-                .reduce((s, t) => s + t.totalAmountUsd, 0);
-              const orgSubs = snapshot.subscriptionFacts
-                .filter((f) => f.orgSlug === org.slug)
-                .reduce((s, f) => s + f.mrrUsd, 0);
+              const orgMetricValue =
+                revenueByOrg.find((r) => r.slug === org.slug)?.value ?? 0;
               const isLive = org.connector.hasKey;
 
               return (
@@ -221,10 +406,13 @@ export default function AdminDashboardPage() {
                   </div>
                   <div className="pt-2 border-t flex items-center justify-between text-xs">
                     <span className="text-muted-foreground">
-                      {orgProducts.length} catalog items
+                      {org.slug === "anime"
+                        ? `${summary.activeSubs} active subscribers`
+                        : `${orgProducts.length.toLocaleString()} catalog items`}
                     </span>
                     <span className="font-semibold">
-                      {money(orgSales + orgSubs)}
+                      {money(orgMetricValue)}
+                      {org.slug === "anime" ? "/mo" : ""}
                     </span>
                   </div>
                 </Link>
@@ -234,15 +422,15 @@ export default function AdminDashboardPage() {
         </CardContent>
       </Card>
 
-      {/* Charts Row */}
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+      {/* Charts Row: Unit Comparison + Top Series + Forecast */}
+      <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
         <Card>
           <CardHeader>
             <CardTitle className="text-base">
               Revenue by Business Unit
             </CardTitle>
             <CardDescription>
-              Combined store sales and Anime subscription revenue across your 3 businesses.
+              Realized store sales &amp; Anime monthly recurring revenue
             </CardDescription>
           </CardHeader>
           <CardContent>
@@ -256,11 +444,27 @@ export default function AdminDashboardPage() {
 
         <Card>
           <CardHeader>
+            <CardTitle className="text-base">Top Performing Series</CardTitle>
+            <CardDescription>
+              Highest realized store sales by IP / Series
+            </CardDescription>
+          </CardHeader>
+          <CardContent>
+            <HorizontalRankBarSvg
+              data={topSeries}
+              valueFormatter={(v) => money(v)}
+              barColorClass="bg-amber-500"
+            />
+          </CardContent>
+        </Card>
+
+        <Card>
+          <CardHeader>
             <CardTitle className="text-base">
-              Revenue Trend &amp; 3-Month Outlook
+              3-Month Revenue Outlook
             </CardTitle>
             <CardDescription>
-              Projected revenue trajectory based on recent monthly performance.
+              Projected trajectory from recent monthly realized revenue
             </CardDescription>
           </CardHeader>
           <CardContent>
@@ -278,7 +482,7 @@ export default function AdminDashboardPage() {
         </Card>
       </div>
 
-      {/* Bottom Row: Recommended Actions + Data Freshness & Low Stock */}
+      {/* Bottom Row: Recommended Actions + Data Health & Low Stock */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
         <Card>
           <CardHeader className="flex flex-row items-center justify-between">
@@ -288,7 +492,8 @@ export default function AdminDashboardPage() {
                 Recommended Actions
               </CardTitle>
               <CardDescription>
-                {pendingDecisions.length} pending action{pendingDecisions.length === 1 ? "" : "s"} to review
+                {pendingDecisions.length} pending action
+                {pendingDecisions.length === 1 ? "" : "s"} detected from live data
               </CardDescription>
             </div>
             <Link href="/insights">
@@ -356,9 +561,13 @@ export default function AdminDashboardPage() {
                   <CheckCircle2 className="h-4 w-4 text-emerald-500" />
                   <span>
                     Last Sync:{" "}
-                    <strong>{snapshot.etlRuns[0].recordsLoaded} items</strong>{" "}
+                    <strong>
+                      {snapshot.etlRuns[0].recordsLoaded.toLocaleString()} items
+                    </strong>{" "}
                     updated (
-                    {snapshot.products.filter((p) => p.source === "live_supabase").length}{" "}
+                    {snapshot.products
+                      .filter((p) => p.source === "live_supabase")
+                      .length.toLocaleString()}{" "}
                     live catalog items)
                   </span>
                 </div>

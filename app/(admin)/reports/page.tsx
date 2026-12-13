@@ -1,7 +1,10 @@
 "use client";
 
 import { useWorkspace } from "@/components/loxada/admin-shell";
-import { BarChartSvg, ForecastLineChartSvg } from "@/components/loxada/charts";
+import {
+  ForecastLineChartSvg,
+  HorizontalRankBarSvg,
+} from "@/components/loxada/charts";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -11,9 +14,9 @@ import {
   CardHeader,
   CardTitle,
 } from "@/components/ui/card";
-import { summarizeGalaxyFacts } from "@/lib/dw/olap";
+import { isRealizedTransaction, summarizeGalaxyFacts } from "@/lib/dw/olap";
 import { Download, Printer } from "lucide-react";
-import { useState } from "react";
+import { useMemo, useState } from "react";
 
 type ReportTab =
   | "consolidated"
@@ -25,30 +28,60 @@ type ReportTab =
 export default function ReportsPage() {
   const { snapshot, money, currency } = useWorkspace();
   const [tab, setTab] = useState<ReportTab>("consolidated");
-  const summary = summarizeGalaxyFacts(
-    snapshot.transactions,
-    snapshot.engagementFacts,
-    snapshot.subscriptionFacts,
+  const summary = useMemo(
+    () =>
+      summarizeGalaxyFacts(
+        snapshot.transactions,
+        snapshot.engagementFacts,
+        snapshot.subscriptionFacts,
+      ),
+    [snapshot.transactions, snapshot.engagementFacts, snapshot.subscriptionFacts],
   );
 
-  const seriesSales = Array.from(
-    snapshot.transactions.reduce((map, t) => {
+  const seriesSales = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const t of snapshot.transactions) {
+      if (t.orgSlug === "anime" || !isRealizedTransaction(t)) continue;
       map.set(t.titleName, (map.get(t.titleName) ?? 0) + t.totalAmountUsd);
-      return map;
-    }, new Map<string, number>()),
-  ).map(([label, value]) => ({ label, value: Number(value.toFixed(2)) }));
+    }
+    return Array.from(map.entries())
+      .map(([label, value]) => ({ label, value: Number(value.toFixed(2)) }))
+      .sort((a, b) => b.value - a.value)
+      .slice(0, 10);
+  }, [snapshot.transactions]);
 
   const exportConsolidatedCsv = () => {
-    const header = ["Organization", "Code", "Products", "Sales_USD", "Subs_MRR_USD"];
+    const header = [
+      "Business_Unit",
+      "Code",
+      "Catalog_Items",
+      "Realized_Sales_USD",
+      "Cancelled_Items",
+      "Subs_MRR_USD",
+      "Combined_Revenue_USD",
+    ];
     const rows = snapshot.organizations.map((org) => {
       const prods = snapshot.products.filter((p) => p.orgSlug === org.slug).length;
-      const sales = snapshot.transactions
-        .filter((t) => t.orgSlug === org.slug)
-        .reduce((s, t) => s + t.totalAmountUsd, 0);
+      const orgTxs = snapshot.transactions.filter((t) => t.orgSlug === org.slug);
+      const sales =
+        org.slug === "anime"
+          ? 0
+          : orgTxs
+              .filter(isRealizedTransaction)
+              .reduce((s, t) => s + t.totalAmountUsd, 0);
+      const cancelled = orgTxs.filter((t) => !isRealizedTransaction(t)).length;
       const subs = snapshot.subscriptionFacts
         .filter((f) => f.orgSlug === org.slug)
         .reduce((s, f) => s + f.mrrUsd, 0);
-      return [org.name, org.code, prods, sales.toFixed(2), subs.toFixed(2)];
+      return [
+        org.name,
+        org.code,
+        prods,
+        sales.toFixed(2),
+        cancelled,
+        subs.toFixed(2),
+        (sales + subs).toFixed(2),
+      ];
     });
     const csv = [header, ...rows].map((r) => r.join(",")).join("\n");
     const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
@@ -63,9 +96,18 @@ export default function ReportsPage() {
   const mangaChaptersTotal = snapshot.engagementFacts
     .filter((e) => e.orgSlug === "manga")
     .reduce((s, e) => s + e.episodeOrChapterCount, 0);
+  const mangaFollowsTotal = snapshot.engagementFacts
+    .filter((e) => e.orgSlug === "manga")
+    .reduce((s, e) => s + e.followsOrFavorites, 0);
 
   const animeCount = snapshot.products.filter(
     (p) => p.orgSlug === "anime",
+  ).length;
+  const merchOutOfStock = snapshot.variants.filter(
+    (v) => v.orgSlug === "merchandise" && v.stock <= 0,
+  ).length;
+  const merchCancelled = snapshot.transactions.filter(
+    (t) => t.orgSlug === "merchandise" && !isRealizedTransaction(t),
   ).length;
 
   return (
@@ -76,7 +118,7 @@ export default function ReportsPage() {
             Executive Reports
           </h1>
           <p className="text-sm text-muted-foreground">
-            Company-wide revenue scorecards, business-unit summaries, performance charts, and printable exports.
+            Realized financial summaries, business-unit KPIs, top-10 series rankings, and printable exports.
           </p>
         </div>
         <div className="flex gap-2 no-print">
@@ -104,7 +146,7 @@ export default function ReportsPage() {
           [
             ["consolidated", "Company Summary"],
             ["marts", "By Business Unit"],
-            ["descriptive", "Performance"],
+            ["descriptive", "Top 10 Series"],
             ["predictive", "Revenue Outlook"],
             ["prescriptive", "Action Plan"],
           ] as [ReportTab, string][]
@@ -125,11 +167,11 @@ export default function ReportsPage() {
           <Card>
             <CardHeader>
               <CardTitle className="text-base">
-                Company-Wide Financial Summary
+                Company-Wide Financial &amp; Fulfillment Summary
               </CardTitle>
               <CardDescription>
                 Display Currency: {currency} (1 USD ={" "}
-                {snapshot.settings.usdToPhpRate} PHP)
+                {snapshot.settings.usdToPhpRate} PHP) • Excludes cancelled &amp; failed orders from Realized Revenue
               </CardDescription>
             </CardHeader>
             <CardContent>
@@ -140,9 +182,10 @@ export default function ReportsPage() {
                       <th className="py-2 pr-3">Business Unit</th>
                       <th className="py-2 pr-3">Code</th>
                       <th className="py-2 pr-3">Catalog Items</th>
-                      <th className="py-2 pr-3">Store Sales</th>
-                      <th className="py-2 pr-3">Subscriptions</th>
-                      <th className="py-2 text-right">Combined Total</th>
+                      <th className="py-2 pr-3">Realized Store Sales</th>
+                      <th className="py-2 pr-3">Cancelled / Rejected</th>
+                      <th className="py-2 pr-3">Subscriptions (MRR)</th>
+                      <th className="py-2 text-right">Combined Revenue</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -150,9 +193,18 @@ export default function ReportsPage() {
                       const prods = snapshot.products.filter(
                         (p) => p.orgSlug === org.slug,
                       ).length;
-                      const sales = snapshot.transactions
-                        .filter((t) => t.orgSlug === org.slug)
-                        .reduce((s, t) => s + t.totalAmountUsd, 0);
+                      const orgTxs = snapshot.transactions.filter(
+                        (t) => t.orgSlug === org.slug,
+                      );
+                      const sales =
+                        org.slug === "anime"
+                          ? 0
+                          : orgTxs
+                              .filter(isRealizedTransaction)
+                              .reduce((s, t) => s + t.totalAmountUsd, 0);
+                      const cancelledCount = orgTxs.filter(
+                        (t) => !isRealizedTransaction(t),
+                      ).length;
                       const subs = snapshot.subscriptionFacts
                         .filter((f) => f.orgSlug === org.slug)
                         .reduce((s, f) => s + f.mrrUsd, 0);
@@ -160,9 +212,16 @@ export default function ReportsPage() {
                         <tr key={org.id} className="border-b last:border-0">
                           <td className="py-2.5 pr-3 font-medium">{org.name}</td>
                           <td className="py-2.5 pr-3 font-mono">{org.code}</td>
-                          <td className="py-2.5 pr-3">{prods}</td>
-                          <td className="py-2.5 pr-3">{money(sales)}</td>
-                          <td className="py-2.5 pr-3">{money(subs)}</td>
+                          <td className="py-2.5 pr-3">{prods.toLocaleString()}</td>
+                          <td className="py-2.5 pr-3">
+                            {org.slug === "anime" ? "—" : money(sales)}
+                          </td>
+                          <td className="py-2.5 pr-3 text-muted-foreground">
+                            {cancelledCount.toLocaleString()}
+                          </td>
+                          <td className="py-2.5 pr-3">
+                            {org.slug === "anime" ? money(subs) : "—"}
+                          </td>
                           <td className="py-2.5 text-right font-bold">
                             {money(sales + subs)}
                           </td>
@@ -176,7 +235,10 @@ export default function ReportsPage() {
                         Grand Total
                       </td>
                       <td className="py-2.5 pr-3">
-                        {money(summary.salesRevUsd)}
+                        {money(summary.storeSalesRevUsd)}
+                      </td>
+                      <td className="py-2.5 pr-3">
+                        {summary.cancelledCount.toLocaleString()}
                       </td>
                       <td className="py-2.5 pr-3">{money(summary.subMrrUsd)}</td>
                       <td className="py-2.5 text-right">
@@ -199,17 +261,22 @@ export default function ReportsPage() {
               title: "Print & Digital Sales",
               metric: money(
                 snapshot.transactions
-                  .filter((t) => t.orgSlug === "manga")
+                  .filter(
+                    (t) => t.orgSlug === "manga" && isRealizedTransaction(t),
+                  )
                   .reduce((s, t) => s + t.totalAmountUsd, 0),
               ),
-              detail: "Completed book and digital edition orders",
+              detail:
+                summary.grossMarginPct !== null
+                  ? `Estimated ${summary.grossMarginPct}% gross margin across paid orders`
+                  : "Completed book and digital edition orders",
               status: "Connected",
             },
             {
               org: "Manga & Light Novel",
-              title: "Series & Chapters",
-              metric: `${mangaChaptersTotal} Chapters`,
-              detail: "Published manga & light novel chapters",
+              title: "Series, Chapters & Follows",
+              metric: `${mangaFollowsTotal.toLocaleString()} Follows`,
+              detail: `${mangaChaptersTotal} published manga & light novel chapters`,
               status: "Live Catalog",
             },
             {
@@ -221,24 +288,24 @@ export default function ReportsPage() {
             },
             {
               org: "Anime Streaming",
-              title: "Subscription Plans",
-              metric: `${summary.activeSubs.toLocaleString()} Active`,
-              detail: "Standard & Premium streaming memberships",
-              status: "Protected",
+              title: "Subscriptions & Payments",
+              metric: `${summary.activeSubs.toLocaleString()} Active (${summary.paidActiveSubs} Paid)`,
+              detail: `${money(summary.subMrrUsd)}/mo recurring • ${summary.pendingAnimePaymentsCount} payment pending review`,
+              status: summary.pendingAnimePaymentsCount > 0 ? "Needs Review" : "Active",
             },
             {
               org: "Merchandise (LOXADA ACM)",
-              title: "Merchandise Catalog",
-              metric: `${snapshot.products.filter((p) => p.orgSlug === "merchandise").length} Products`,
-              detail: "Active apparel and collectible listings",
+              title: "Merchandise Store Health",
+              metric: `${snapshot.products.filter((p) => p.orgSlug === "merchandise").length.toLocaleString()} Products`,
+              detail: `${merchCancelled.toLocaleString()} cancelled order items across storefront`,
               status: "Live Catalog",
             },
             {
               org: "Merchandise (LOXADA ACM)",
               title: "Size & Variant Stock",
-              metric: `${snapshot.variants.filter((v) => v.orgSlug === "merchandise" && v.stock <= v.reorderThreshold).length} Low-Stock`,
-              detail: "Size variants currently at or below reorder threshold",
-              status: "Monitored",
+              metric: `${merchOutOfStock} Stockouts`,
+              detail: `${snapshot.variants.filter((v) => v.orgSlug === "merchandise" && v.stock > 0 && v.stock <= v.reorderThreshold).length} low-stock size variants needing restock`,
+              status: merchOutOfStock > 0 ? "Alert" : "Healthy",
             },
           ].map((m) => (
             <Card key={m.title}>
@@ -264,14 +331,17 @@ export default function ReportsPage() {
         <Card>
           <CardHeader>
             <CardTitle className="text-base">
-              Revenue Performance by Series &amp; Title
+              Top 10 Series &amp; Titles by Realized Revenue
             </CardTitle>
+            <CardDescription>
+              Ranked across Manga &amp; Merchandise fulfilled orders
+            </CardDescription>
           </CardHeader>
           <CardContent>
-            <BarChartSvg
+            <HorizontalRankBarSvg
               data={seriesSales}
               valueFormatter={(v) => money(v)}
-              barColorClass="fill-indigo-500"
+              barColorClass="bg-indigo-500"
             />
           </CardContent>
         </Card>
