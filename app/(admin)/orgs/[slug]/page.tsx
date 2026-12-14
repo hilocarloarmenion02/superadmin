@@ -111,6 +111,11 @@ export default function OrganizationDashboardPage() {
             <Badge variant={isLive ? "default" : "secondary"}>
               {isLive ? "Connected" : "Needs Setup"}
             </Badge>
+            {org.status === "inactive" && (
+              <Badge variant="outline" className="border-amber-500/40 text-amber-600">
+                Inactive (Sync Paused)
+              </Badge>
+            )}
           </div>
           <h1 className="text-2xl font-bold tracking-tight">{org.name}</h1>
           <p className="text-sm text-muted-foreground">{org.description}</p>

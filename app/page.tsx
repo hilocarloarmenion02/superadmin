@@ -68,12 +68,6 @@ export default function Home() {
               Sign in to Executive Dashboard
               <ArrowRight className="h-4 w-4" />
             </Link>
-            <Link
-              href="/auth/sign-up"
-              className="inline-flex items-center gap-2 rounded-md border px-5 py-2.5 text-sm font-medium hover:bg-accent"
-            >
-              Create Owner Account
-            </Link>
           </div>
         </div>
 

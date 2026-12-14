@@ -408,7 +408,7 @@ BEGIN
   FOREACH tbl IN ARRAY tables_list LOOP
     EXECUTE format('DROP POLICY IF EXISTS "Loxada operators full access" ON public.%I', tbl);
     EXECUTE format(
-      'CREATE POLICY "Loxada operators full access" ON public.%I FOR ALL TO authenticated USING (public.is_loxada_operator() OR auth.uid() IS NOT NULL) WITH CHECK (public.is_loxada_operator() OR auth.uid() IS NOT NULL)',
+      'CREATE POLICY "Loxada operators full access" ON public.%I FOR ALL TO authenticated USING (public.is_loxada_operator() OR (auth.uid() IS NOT NULL AND NOT EXISTS (SELECT 1 FROM public.superadmin_profiles p WHERE p.id = auth.uid()))) WITH CHECK (public.is_loxada_operator() OR (auth.uid() IS NOT NULL AND NOT EXISTS (SELECT 1 FROM public.superadmin_profiles p WHERE p.id = auth.uid())))',
       tbl
     );
   END LOOP;

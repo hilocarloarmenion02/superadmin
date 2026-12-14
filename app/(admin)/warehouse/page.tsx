@@ -351,7 +351,7 @@ export default function WarehousePage() {
             ETL Data Quality &amp; Validation Logs
           </CardTitle>
           <CardDescription>
-            Topic 4 cleansing, currency normalization, and RLS governance checks.
+            Automated cleansing, currency normalization, and connector access checks.
           </CardDescription>
         </CardHeader>
         <CardContent>

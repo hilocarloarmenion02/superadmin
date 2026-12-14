@@ -1,0 +1,15 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "functions": {
+    "app/api/schedules/etl/route.ts": {
+      "experimentalTriggers": [{ "type": "schedule/v1beta" }]
+    }
+  },
+  "schedules": {
+    "loxada-dw-etl": {
+      "schedule": "0 * * * *",
+      "timezone": "UTC",
+      "function": "api/schedules/etl"
+    }
+  }
+}

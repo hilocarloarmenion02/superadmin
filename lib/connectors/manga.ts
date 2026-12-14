@@ -796,3 +796,40 @@ export async function writeMangaProductThroughProxy(
     };
   }
 }
+
+export async function writeMangaStockThroughProxy(
+  supabaseUrl: string,
+  apiKey: string,
+  productId: string,
+  newStock: number,
+): Promise<{ ok: boolean; status: number; error?: string }> {
+  const cleanBase = supabaseUrl.replace(/\/+$/, "");
+  try {
+    const res = await fetch(
+      `${cleanBase}/rest/v1/products?id=eq.${encodeURIComponent(productId)}`,
+      {
+        method: "PATCH",
+        headers: {
+          apikey: apiKey,
+          Authorization: `Bearer ${apiKey}`,
+          "Content-Type": "application/json",
+          Prefer: "return=representation",
+        },
+        body: JSON.stringify({
+          stock: Math.max(0, Math.round(newStock)),
+          updated_at: new Date().toISOString(),
+        }),
+      },
+    );
+    if (!res.ok) {
+      return { ok: false, status: res.status, error: await res.text() };
+    }
+    return { ok: true, status: res.status };
+  } catch (err) {
+    return {
+      ok: false,
+      status: 0,
+      error: err instanceof Error ? err.message : "Network error",
+    };
+  }
+}

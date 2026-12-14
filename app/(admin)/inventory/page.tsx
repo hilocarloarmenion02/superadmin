@@ -12,20 +12,32 @@ import {
 } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { UnifiedProduct } from "@/lib/types";
 import { AlertTriangle, Boxes, Search, SlidersHorizontal, X } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { useMemo, useState } from "react";
+
+interface AdjustTarget {
+  targetType: "product" | "variant";
+  orgSlug: string;
+  externalProductId: string;
+  variantId?: string;
+  name: string;
+  currentStock: number;
+}
 
 export default function InventoryPage() {
   const { snapshot, money } = useWorkspace();
   const router = useRouter();
   const [search, setSearch] = useState("");
   const [lowStockOnly, setLowStockOnly] = useState(false);
-  const [adjusting, setAdjusting] = useState<UnifiedProduct | null>(null);
+  const [visibleProducts, setVisibleProducts] = useState(100);
+  const [visibleVariants, setVisibleVariants] = useState(50);
+  const [adjusting, setAdjusting] = useState<AdjustTarget | null>(null);
   const [newStockQty, setNewStockQty] = useState("0");
   const [reason, setReason] = useState("Restock audit adjustment");
   const [saving, setSaving] = useState(false);
+  const [feedback, setFeedback] = useState<string | null>(null);
+  const [modalError, setModalError] = useState<string | null>(null);
 
   const physicalProducts = useMemo(
     () => snapshot.products.filter((p) => p.orgSlug !== "anime"),
@@ -49,6 +61,23 @@ export default function InventoryPage() {
     });
   }, [physicalProducts, search, lowStockOnly]);
 
+  const filteredVariants = useMemo(() => {
+    const q = search.toLowerCase().trim();
+    return snapshot.variants.filter((v) => {
+      const isLow = v.stock <= v.reorderThreshold;
+      if (lowStockOnly && !isLow) return false;
+      if (
+        q &&
+        !v.productName.toLowerCase().includes(q) &&
+        !v.sku.toLowerCase().includes(q) &&
+        !v.sizeOrFormat.toLowerCase().includes(q)
+      ) {
+        return false;
+      }
+      return true;
+    });
+  }, [snapshot.variants, search, lowStockOnly]);
+
   const totalUnits = physicalProducts.reduce((s, p) => s + p.stockQty, 0);
   const totalReserved = snapshot.variants.reduce(
     (s, v) => s + v.reservedStock,
@@ -62,22 +91,32 @@ export default function InventoryPage() {
     e.preventDefault();
     if (!adjusting) return;
     setSaving(true);
+    setModalError(null);
+    setFeedback(null);
     try {
       const res = await fetch("/api/inventory", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           orgSlug: adjusting.orgSlug,
-          externalProductId: adjusting.externalId,
+          targetType: adjusting.targetType,
+          externalProductId: adjusting.externalProductId,
+          variantId: adjusting.variantId,
           productName: adjusting.name,
           newStockQty: Number(newStockQty),
           reason,
         }),
       });
-      if (res.ok) {
-        setAdjusting(null);
-        router.refresh();
+      const data = await res.json();
+      if (!res.ok) {
+        setModalError(data.error || "Failed to update live stock.");
+        return;
       }
+      setFeedback(data.message || "Stock updated.");
+      setAdjusting(null);
+      router.refresh();
+    } catch {
+      setModalError("Network error while updating stock.");
     } finally {
       setSaving(false);
     }
@@ -93,6 +132,12 @@ export default function InventoryPage() {
           Physical stock levels and size availability across Manga Print and Merchandise.
         </p>
       </div>
+
+      {feedback && (
+        <div className="rounded-lg border border-emerald-500/30 bg-emerald-500/10 p-3 text-xs text-emerald-700 dark:text-emerald-300">
+          {feedback}
+        </div>
+      )}
 
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
         <Card>
@@ -116,7 +161,7 @@ export default function InventoryPage() {
             <CardDescription>Low-Stock / Stockout Alerts</CardDescription>
           </CardHeader>
           <CardContent className="text-2xl font-bold text-amber-600 dark:text-amber-400">
-            {lowCount}
+            {lowCount.toLocaleString()}
           </CardContent>
         </Card>
       </div>
@@ -125,7 +170,7 @@ export default function InventoryPage() {
         <CardHeader className="pb-3">
           <CardTitle className="text-base flex items-center gap-2">
             <Boxes className="h-4 w-4 text-emerald-500" />
-            Product Stock Levels
+            Product Stock Levels ({filteredProducts.length.toLocaleString()})
           </CardTitle>
         </CardHeader>
         <CardContent className="space-y-4">
@@ -135,7 +180,7 @@ export default function InventoryPage() {
               <Input
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
-                placeholder="Filter by product, SKU, or org..."
+                placeholder="Filter by product, SKU, size, or org..."
                 className="pl-9"
               />
             </div>
@@ -165,7 +210,7 @@ export default function InventoryPage() {
                 </tr>
               </thead>
               <tbody>
-                {filteredProducts.map((p) => {
+                {filteredProducts.slice(0, visibleProducts).map((p) => {
                   const isLow =
                     p.reorderThreshold > 0 && p.stockQty <= p.reorderThreshold;
                   return (
@@ -192,17 +237,31 @@ export default function InventoryPage() {
                         {money(p.priceUsd * p.stockQty)}
                       </td>
                       <td className="py-2.5 text-right">
-                        <Button
-                          size="sm"
-                          variant="ghost"
-                          className="h-7 px-2"
-                          onClick={() => {
-                            setAdjusting(p);
-                            setNewStockQty(String(p.stockQty));
-                          }}
-                        >
-                          <SlidersHorizontal className="h-3.5 w-3.5" />
-                        </Button>
+                        {p.orgSlug === "manga" ? (
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            className="h-7 px-2"
+                            title="Adjust live Manga product stock"
+                            onClick={() => {
+                              setModalError(null);
+                              setAdjusting({
+                                targetType: "product",
+                                orgSlug: p.orgSlug,
+                                externalProductId: p.externalId,
+                                name: p.name,
+                                currentStock: p.stockQty,
+                              });
+                              setNewStockQty(String(p.stockQty));
+                            }}
+                          >
+                            <SlidersHorizontal className="h-3.5 w-3.5" />
+                          </Button>
+                        ) : (
+                          <span className="text-[11px] text-muted-foreground">
+                            Via Variants ↓
+                          </span>
+                        )}
                       </td>
                     </tr>
                   );
@@ -210,6 +269,21 @@ export default function InventoryPage() {
               </tbody>
             </table>
           </div>
+          {filteredProducts.length > visibleProducts && (
+            <div className="flex items-center justify-between pt-2 text-xs text-muted-foreground">
+              <span>
+                Showing {Math.min(visibleProducts, filteredProducts.length)} of{" "}
+                {filteredProducts.length} products
+              </span>
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={() => setVisibleProducts((v) => v + 100)}
+              >
+                Show 100 more
+              </Button>
+            </div>
+          )}
         </CardContent>
       </Card>
 
@@ -217,34 +291,35 @@ export default function InventoryPage() {
       <Card>
         <CardHeader>
           <CardTitle className="text-base">
-            Size &amp; Edition Variants ({snapshot.variants.length})
+            Size &amp; Edition Variants ({filteredVariants.length})
           </CardTitle>
           <CardDescription>
-            Stock breakdown per size or edition across Merchandise and Manga print editions.
+            Stock breakdown per size or edition across Merchandise and Manga print editions. Adjust Merchandise stock per size below.
           </CardDescription>
         </CardHeader>
-        <CardContent>
+        <CardContent className="space-y-4">
           <div className="overflow-x-auto">
             <table className="w-full text-xs">
               <thead>
                 <tr className="border-b text-left text-muted-foreground">
                   <th className="py-2 pr-3">Variant SKU</th>
                   <th className="py-2 pr-3">Product</th>
-                  <th className="py-2 pr-3">Size / Branch</th>
+                  <th className="py-2 pr-3">Size / Edition</th>
                   <th className="py-2 pr-3">Stock</th>
                   <th className="py-2 pr-3">Reserved</th>
-                  <th className="py-2 text-right">Status</th>
+                  <th className="py-2 pr-3">Status</th>
+                  <th className="py-2 text-right">Adjust</th>
                 </tr>
               </thead>
               <tbody>
-                {snapshot.variants.slice(0, 25).map((v) => (
+                {filteredVariants.slice(0, visibleVariants).map((v) => (
                   <tr key={v.id} className="border-b last:border-0">
                     <td className="py-2 pr-3 font-mono">{v.sku}</td>
                     <td className="py-2 pr-3 font-medium">{v.productName}</td>
                     <td className="py-2 pr-3">{v.sizeOrFormat}</td>
                     <td className="py-2 pr-3 font-mono">{v.stock}</td>
                     <td className="py-2 pr-3 font-mono">{v.reservedStock}</td>
-                    <td className="py-2 text-right">
+                    <td className="py-2 pr-3">
                       <Badge
                         variant={
                           v.stock <= v.reorderThreshold
@@ -259,11 +334,50 @@ export default function InventoryPage() {
                             : "Healthy"}
                       </Badge>
                     </td>
+                    <td className="py-2 text-right">
+                      {v.orgSlug === "merchandise" && (
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          className="h-7 px-2"
+                          title="Adjust live Merchandise variant stock"
+                          onClick={() => {
+                            setModalError(null);
+                            setAdjusting({
+                              targetType: "variant",
+                              orgSlug: v.orgSlug,
+                              externalProductId: v.productId,
+                              variantId: v.id,
+                              name: `${v.productName} (${v.sizeOrFormat})`,
+                              currentStock: v.stock,
+                            });
+                            setNewStockQty(String(v.stock));
+                          }}
+                        >
+                          <SlidersHorizontal className="h-3.5 w-3.5" />
+                        </Button>
+                      )}
+                    </td>
                   </tr>
                 ))}
               </tbody>
             </table>
           </div>
+          {filteredVariants.length > visibleVariants && (
+            <div className="flex items-center justify-between pt-2 text-xs text-muted-foreground">
+              <span>
+                Showing {Math.min(visibleVariants, filteredVariants.length)} of{" "}
+                {filteredVariants.length} variants
+              </span>
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={() => setVisibleVariants((v) => v + 50)}
+              >
+                Show 50 more
+              </Button>
+            </div>
+          )}
         </CardContent>
       </Card>
 
@@ -272,7 +386,7 @@ export default function InventoryPage() {
           <Card className="w-full max-w-md">
             <CardHeader className="flex flex-row items-center justify-between">
               <CardTitle className="text-base">
-                Adjust Stock: {adjusting.name}
+                Adjust Live Stock: {adjusting.name}
               </CardTitle>
               <button onClick={() => setAdjusting(null)}>
                 <X className="h-4 w-4" />
@@ -297,6 +411,11 @@ export default function InventoryPage() {
                     onChange={(e) => setReason(e.target.value)}
                   />
                 </div>
+                {modalError && (
+                  <div className="rounded-md border border-rose-500/30 bg-rose-500/10 p-2.5 text-xs text-rose-700 dark:text-rose-300">
+                    {modalError}
+                  </div>
+                )}
                 <div className="flex justify-end gap-2">
                   <Button
                     type="button"
@@ -306,7 +425,7 @@ export default function InventoryPage() {
                     Cancel
                   </Button>
                   <Button type="submit" disabled={saving}>
-                    {saving ? "Saving..." : "Apply Adjustment"}
+                    {saving ? "Saving..." : "Apply Live Adjustment"}
                   </Button>
                 </div>
               </form>

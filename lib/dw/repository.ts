@@ -27,7 +27,7 @@ const DEFAULT_SETTINGS: SystemSettings = {
   updatedAt: new Date().toISOString(),
 };
 
-const DEFAULT_ORGS: OrganizationRecord[] = [
+export const DEFAULT_ORGS: OrganizationRecord[] = [
   {
     id: "org-manga",
     slug: "manga",
@@ -127,6 +127,102 @@ const DEFAULT_ORGS: OrganizationRecord[] = [
   },
 ];
 
+export interface DbOrgRow {
+  id: string;
+  slug: string;
+  code: string;
+  name: string;
+  business_type: string;
+  pipeline_stage: number;
+  description: string | null;
+  accent_color: string;
+  status: string;
+  org_connectors?:
+    | {
+        adapter_type?: string | null;
+        supabase_url?: string | null;
+        key_hint?: string | null;
+        encrypted_api_key?: string | null;
+        write_enabled?: boolean | null;
+        field_mapping?: unknown;
+        last_sync_status?: string | null;
+        last_synced_at?: string | null;
+        last_error?: string | null;
+      }
+    | Array<{
+        adapter_type?: string | null;
+        supabase_url?: string | null;
+        key_hint?: string | null;
+        encrypted_api_key?: string | null;
+        write_enabled?: boolean | null;
+        field_mapping?: unknown;
+        last_sync_status?: string | null;
+        last_synced_at?: string | null;
+        last_error?: string | null;
+      }>
+    | null;
+}
+
+export function mapOrganizationRows(orgRows: DbOrgRow[]): OrganizationRecord[] {
+  return orgRows.map((row) => {
+    const connRaw = Array.isArray(row.org_connectors)
+      ? row.org_connectors[0]
+      : row.org_connectors;
+    const isMerch = row.slug === "merchandise";
+    const isAnime = row.slug === "anime";
+    const isManga = row.slug === "manga";
+    const envKey = isMerch
+      ? process.env.MERCH_SUPABASE_KEY
+      : isAnime
+        ? process.env.ANIME_SUPABASE_KEY
+        : isManga
+          ? process.env.MANGA_SUPABASE_KEY
+          : undefined;
+    const envUrl = isMerch
+      ? process.env.MERCH_SUPABASE_URL
+      : isAnime
+        ? process.env.ANIME_SUPABASE_URL
+        : isManga
+          ? process.env.MANGA_SUPABASE_URL
+          : undefined;
+
+    return {
+      id: row.id,
+      slug: row.slug,
+      code: row.code,
+      name: row.name,
+      businessType: row.business_type,
+      pipelineStage: row.pipeline_stage,
+      description: row.description ?? "",
+      accentColor: row.accent_color,
+      status: row.status as "active" | "inactive",
+      connector: {
+        adapterType: ((connRaw?.adapter_type &&
+          connRaw.adapter_type !== "sandbox"
+          ? connRaw.adapter_type
+          : null) ||
+          (isMerch
+            ? "merch_supabase"
+            : isAnime
+              ? "anime_supabase"
+              : isManga
+                ? "manga_supabase"
+                : "custom_supabase")) as OrganizationRecord["connector"]["adapterType"],
+        supabaseUrl: connRaw?.supabase_url || envUrl || null,
+        keyHint:
+          connRaw?.key_hint || (envKey ? maskSecret(envKey) : "Not Configured"),
+        hasKey: Boolean(connRaw?.encrypted_api_key || envKey),
+        writeEnabled: Boolean(connRaw?.write_enabled),
+        fieldMapping:
+          (connRaw?.field_mapping as Record<string, string>) || {},
+        lastSyncStatus: connRaw?.last_sync_status || "never",
+        lastSyncedAt: connRaw?.last_synced_at || null,
+        lastError: connRaw?.last_error || null,
+      },
+    };
+  });
+}
+
 export async function getWorkspaceSnapshot(): Promise<LoxadaWorkspaceSnapshot> {
   const supabase = await createClient();
   const { data: userRes } = await supabase.auth.getUser();
@@ -161,64 +257,7 @@ export async function getWorkspaceSnapshot(): Promise<LoxadaWorkspaceSnapshot> {
       schemaMigrated = true;
 
       if (orgRows.length > 0) {
-        organizations = orgRows.map((row) => {
-          const connRaw = Array.isArray(row.org_connectors)
-            ? row.org_connectors[0]
-            : row.org_connectors;
-          const isMerch = row.slug === "merchandise";
-          const isAnime = row.slug === "anime";
-          const isManga = row.slug === "manga";
-          const envKey = isMerch
-            ? process.env.MERCH_SUPABASE_KEY
-            : isAnime
-              ? process.env.ANIME_SUPABASE_KEY
-              : isManga
-                ? process.env.MANGA_SUPABASE_KEY
-                : undefined;
-          const envUrl = isMerch
-            ? process.env.MERCH_SUPABASE_URL
-            : isAnime
-              ? process.env.ANIME_SUPABASE_URL
-              : isManga
-                ? process.env.MANGA_SUPABASE_URL
-                : undefined;
-
-          return {
-            id: row.id,
-            slug: row.slug,
-            code: row.code,
-            name: row.name,
-            businessType: row.business_type,
-            pipelineStage: row.pipeline_stage,
-            description: row.description ?? "",
-            accentColor: row.accent_color,
-            status: row.status as "active" | "inactive",
-            connector: {
-              adapterType:
-                (connRaw?.adapter_type && connRaw.adapter_type !== "sandbox"
-                  ? connRaw.adapter_type
-                  : null) ||
-                (isMerch
-                  ? "merch_supabase"
-                  : isAnime
-                    ? "anime_supabase"
-                    : isManga
-                      ? "manga_supabase"
-                      : "custom_supabase"),
-              supabaseUrl: connRaw?.supabase_url || envUrl || null,
-              keyHint:
-                connRaw?.key_hint ||
-                (envKey ? maskSecret(envKey) : "Not Configured"),
-              hasKey: Boolean(connRaw?.encrypted_api_key || envKey),
-              writeEnabled: Boolean(connRaw?.write_enabled),
-              fieldMapping:
-                (connRaw?.field_mapping as Record<string, string>) || {},
-              lastSyncStatus: connRaw?.last_sync_status || "never",
-              lastSyncedAt: connRaw?.last_synced_at || null,
-              lastError: connRaw?.last_error || null,
-            },
-          };
-        });
+        organizations = mapOrganizationRows(orgRows as DbOrgRow[]);
       }
 
       const [settingsRes, profileRes, staffRes, auditRes, decRes] =
@@ -477,7 +516,7 @@ export async function getWorkspaceSnapshot(): Promise<LoxadaWorkspaceSnapshot> {
     dim_category: new Set(mergedProducts.map((p) => p.category)).size,
     dim_title: new Set(mergedProducts.map((p) => p.seriesTitle)).size,
     dim_product: mergedProducts.length,
-    dim_supplier: 0,
+    dim_supplier: etlBundle.suppliersCount,
     fact_sales: etlBundle.transactions.length,
     fact_subs: etlBundle.subscriptionFacts.length,
     fact_inventory_snapshot: mergedProducts.filter(

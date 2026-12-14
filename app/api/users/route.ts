@@ -2,8 +2,16 @@ import { recordAuditLog, requireAuthenticatedOperator } from "@/lib/audit";
 import { NextResponse } from "next/server";
 
 export async function POST(request: Request) {
-  const { supabase, errorResponse } = await requireAuthenticatedOperator();
-  if (errorResponse) return errorResponse;
+  const { supabase, user, operatorProfile, errorResponse } =
+    await requireAuthenticatedOperator();
+  if (errorResponse || !user) return errorResponse;
+
+  if (operatorProfile?.role !== "superadmin") {
+    return NextResponse.json(
+      { error: "Only Superadmin owners can modify team roles or account status." },
+      { status: 403 },
+    );
+  }
 
   const body = (await request.json()) as {
     userId: string;
@@ -14,6 +22,16 @@ export async function POST(request: Request) {
 
   if (!body.userId) {
     return NextResponse.json({ error: "userId is required" }, { status: 400 });
+  }
+
+  if (
+    body.userId === user.id &&
+    (body.status === "suspended" || body.role !== "superadmin")
+  ) {
+    return NextResponse.json(
+      { error: "You cannot suspend or demote your own active Superadmin account." },
+      { status: 400 },
+    );
   }
 
   const { error } = await supabase

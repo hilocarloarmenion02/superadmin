@@ -67,12 +67,25 @@ interface MerchProfileRow {
   created_at: string;
 }
 
+interface MerchSupplierRow {
+  id: string;
+  legal_name: string;
+  contact_email?: string | null;
+  verification_status?: string | null;
+}
+
 export interface MerchExtractionResult {
   connected: boolean;
   products: UnifiedProduct[];
   variants: UnifiedVariant[];
   transactions: UnifiedTransaction[];
   customers: UnifiedCustomer[];
+  suppliers: {
+    externalId: string;
+    name: string;
+    email?: string | null;
+    status: string;
+  }[];
   ordersLiveAccessible: boolean;
   qualityLogs: EtlQualityLog[];
   error?: string;
@@ -170,6 +183,7 @@ export async function extractMerchandiseLive(
       variants: [],
       transactions: [],
       customers: [],
+      suppliers: [],
       ordersLiveAccessible: false,
       qualityLogs: [
         {
@@ -211,6 +225,7 @@ export async function extractMerchandiseLive(
       variants: [],
       transactions: [],
       customers: [],
+      suppliers: [],
       ordersLiveAccessible: false,
       qualityLogs: [
         {
@@ -320,8 +335,8 @@ export async function extractMerchandiseLive(
     });
   }
 
-  // Attempt live orders/order_items/profiles (requires service_role or admin JWT due to is_admin() RLS)
-  const [ordersRes, orderItemsRes, profilesRes] = await Promise.all([
+  // Attempt live orders/order_items/profiles/supplier_registry (requires service_role or admin JWT)
+  const [ordersRes, orderItemsRes, profilesRes, suppliersRes] = await Promise.all([
     fetchSupabaseRestAll<MerchOrderRow>(
       url,
       key,
@@ -339,7 +354,15 @@ export async function extractMerchandiseLive(
       1000,
       3000,
     ),
+    fetchSupabaseRest<MerchSupplierRow>(
+      url,
+      key,
+      "supplier_registry?select=id,legal_name,contact_email,verification_status&limit=100",
+    ),
   ]);
+
+  const rawSuppliers =
+    suppliersRes.ok && suppliersRes.data ? suppliersRes.data : [];
 
   const rawOrders = ordersRes.ok && ordersRes.data ? ordersRes.data : [];
   const rawProfiles = profilesRes.ok && profilesRes.data ? profilesRes.data : [];
@@ -549,6 +572,12 @@ export async function extractMerchandiseLive(
     variants,
     transactions,
     customers,
+    suppliers: rawSuppliers.map((s) => ({
+      externalId: s.id,
+      name: s.legal_name,
+      email: s.contact_email ?? null,
+      status: s.verification_status || "active",
+    })),
     ordersLiveAccessible,
     qualityLogs,
   };
@@ -566,6 +595,7 @@ export async function writeMerchProductThroughProxy(
     category: string;
     price: number;
     sku?: string;
+    sizes?: string[];
     is_active?: boolean;
     description?: string;
   },
@@ -575,6 +605,12 @@ export async function writeMerchProductThroughProxy(
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, "-")
     .replace(/(^-|-$)/g, "");
+  // Superadmin inputs price in USD base; Merchandise stores prices in PHP
+  const pricePhp = Number((Math.max(0, payload.price) * 58).toFixed(2));
+  const parsedSizes =
+    payload.sizes && payload.sizes.length > 0
+      ? payload.sizes
+      : ["S", "M", "L", "XL"];
 
   try {
     if (mode === "create") {
@@ -591,13 +627,13 @@ export async function writeMerchProductThroughProxy(
           slug: payload.slug,
           series: payload.series,
           series_slug: seriesSlug || "original",
-          price: payload.price,
+          price: pricePhp,
           category: payload.category,
           sku: payload.sku || null,
           description: payload.description || "Managed via Loxada Superadmin",
           is_active: payload.is_active ?? true,
           images: [],
-          sizes: ["S", "M", "L", "XL"],
+          sizes: parsedSizes,
           details: [],
           materials: "Heavyweight Cotton",
           audience: ["Unisex"],
@@ -629,9 +665,13 @@ export async function writeMerchProductThroughProxy(
           name: payload.name,
           series: payload.series,
           series_slug: seriesSlug || "original",
-          price: payload.price,
+          price: pricePhp,
           category: payload.category,
           sku: payload.sku || null,
+          sizes: parsedSizes,
+          ...(payload.description !== undefined
+            ? { description: payload.description }
+            : {}),
           is_active: payload.is_active ?? true,
           updated_at: new Date().toISOString(),
         }),
@@ -641,6 +681,43 @@ export async function writeMerchProductThroughProxy(
       return { ok: false, status: res.status, error: await res.text() };
     }
     return { ok: true, status: res.status, data: await res.json() };
+  } catch (err) {
+    return {
+      ok: false,
+      status: 0,
+      error: err instanceof Error ? err.message : "Network error",
+    };
+  }
+}
+
+export async function writeMerchVariantStockThroughProxy(
+  supabaseUrl: string,
+  apiKey: string,
+  variantId: string,
+  newStock: number,
+): Promise<{ ok: boolean; status: number; error?: string }> {
+  const cleanBase = supabaseUrl.replace(/\/+$/, "");
+  try {
+    const res = await fetch(
+      `${cleanBase}/rest/v1/product_variants?id=eq.${encodeURIComponent(variantId)}`,
+      {
+        method: "PATCH",
+        headers: {
+          apikey: apiKey,
+          Authorization: `Bearer ${apiKey}`,
+          "Content-Type": "application/json",
+          Prefer: "return=representation",
+        },
+        body: JSON.stringify({
+          stock: Math.max(0, Math.round(newStock)),
+          updated_at: new Date().toISOString(),
+        }),
+      },
+    );
+    if (!res.ok) {
+      return { ok: false, status: res.status, error: await res.text() };
+    }
+    return { ok: true, status: res.status };
   } catch (err) {
     return {
       ok: false,

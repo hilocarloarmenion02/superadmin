@@ -105,10 +105,12 @@ export function ProductForm({
         return;
       }
       setFeedback(data.message || "Saved!");
-      setTimeout(() => {
-        router.push("/products");
-        router.refresh();
-      }, 600);
+      if (data.writeThroughApplied || mode === "create") {
+        setTimeout(() => {
+          router.push("/products");
+          router.refresh();
+        }, 700);
+      }
     } finally {
       setSaving(false);
     }
@@ -140,6 +142,17 @@ export function ProductForm({
           </CardDescription>
         </CardHeader>
         <CardContent>
+          {mode === "update" &&
+            initialProduct?.source === "live_supabase" &&
+            !selectedOrg?.connector.writeEnabled && (
+              <div className="mb-4 rounded-md border border-amber-500/30 bg-amber-500/10 p-3 text-xs text-amber-800 dark:text-amber-300">
+                Direct Store Sync is currently turned off for {selectedOrg?.name || orgSlug}. Enable it in{" "}
+                <Link href="/orgs" className="underline font-medium">
+                  Connections &amp; Sync
+                </Link>{" "}
+                to push edits straight to the live department store.
+              </div>
+            )}
           <form onSubmit={handleSubmit} className="space-y-4">
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <div>

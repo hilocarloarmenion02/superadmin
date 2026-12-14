@@ -100,14 +100,8 @@ export function LoginForm({
                 {isLoading ? "Logging in..." : "Login"}
               </Button>
             </div>
-            <div className="mt-4 text-center text-sm">
-              Don&apos;t have an account?{" "}
-              <Link
-                href="/auth/sign-up"
-                className="underline underline-offset-4"
-              >
-                Sign up
-              </Link>
+            <div className="mt-4 text-center text-xs text-muted-foreground">
+              Authorized owner &amp; staff accounts only. Managed in Supabase Auth.
             </div>
           </form>
         </CardContent>

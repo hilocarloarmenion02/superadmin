@@ -3,6 +3,7 @@ import { extractMangaLive } from "@/lib/connectors/manga";
 import { extractMerchandiseLive } from "@/lib/connectors/merchandise";
 import { decryptSecret } from "@/lib/crypto";
 import { createClient } from "@/lib/supabase/server";
+import { SupabaseClient } from "@supabase/supabase-js";
 import {
   EngagementFactRecord,
   EtlQualityLog,
@@ -23,6 +24,7 @@ export interface EtlExecutionBundle {
   customers: UnifiedCustomer[];
   engagementFacts: EngagementFactRecord[];
   subscriptionFacts: SubscriptionFactRecord[];
+  suppliersCount: number;
 }
 
 async function resolveConnectorCredentials(
@@ -30,13 +32,14 @@ async function resolveConnectorCredentials(
   defaultUrl: string | undefined,
   defaultKey: string | undefined,
   persistToDatabase: boolean,
+  supabaseOverride?: SupabaseClient,
 ): Promise<{ url: string | undefined; key: string | undefined }> {
   let url = org?.connector.supabaseUrl || defaultUrl;
   let key = defaultKey;
 
   if (persistToDatabase && org?.connector.hasKey) {
     try {
-      const supabase = await createClient();
+      const supabase = supabaseOverride ?? (await createClient());
       const { data: connRow } = await supabase
         .from("org_connectors")
         .select("supabase_url, encrypted_api_key")
@@ -58,6 +61,8 @@ export async function runLoxadaEtlPipeline(
   organizations: OrganizationRecord[],
   triggerMode: "manual" | "scheduled" | "webhook" = "manual",
   persistToDatabase = false,
+  supabaseOverride?: SupabaseClient,
+  executionId?: string,
 ): Promise<EtlExecutionBundle> {
   const startedAt = new Date().toISOString();
   const qualityLogs: EtlQualityLog[] = [];
@@ -73,25 +78,109 @@ export async function runLoxadaEtlPipeline(
       process.env.MANGA_SUPABASE_URL,
       process.env.MANGA_SUPABASE_KEY,
       persistToDatabase,
+      supabaseOverride,
     ),
     resolveConnectorCredentials(
       animeOrg,
       process.env.ANIME_SUPABASE_URL,
       process.env.ANIME_SUPABASE_KEY,
       persistToDatabase,
+      supabaseOverride,
     ),
     resolveConnectorCredentials(
       merchOrg,
       process.env.MERCH_SUPABASE_URL,
       process.env.MERCH_SUPABASE_KEY,
       persistToDatabase,
+      supabaseOverride,
     ),
   ]);
 
+  const mangaActive = mangaOrg?.status !== "inactive";
+  const animeActive = animeOrg?.status !== "inactive";
+  const merchActive = merchOrg?.status !== "inactive";
+
   const [mangaResult, animeResult, merchResult] = await Promise.all([
-    extractMangaLive(mangaCreds.url, mangaCreds.key),
-    extractAnimeLive(animeCreds.url, animeCreds.key),
-    extractMerchandiseLive(merchCreds.url, merchCreds.key),
+    mangaActive
+      ? extractMangaLive(mangaCreds.url, mangaCreds.key)
+      : Promise.resolve({
+          connected: false,
+          products: [],
+          variants: [],
+          transactions: [],
+          customers: [],
+          engagementFacts: [],
+          suppliers: [],
+          seriesCount: 0,
+          chaptersCount: 0,
+          ordersLiveAccessible: false,
+          error: "Organization is set to inactive; extraction skipped.",
+          qualityLogs: [
+            {
+              id: "dq-manga-inactive",
+              organizationSlug: "manga",
+              severity: "info" as const,
+              ruleName: "ORGANIZATION_DEACTIVATED",
+              affectedTable: "organizations",
+              recordsAffected: 0,
+              message: "Manga & Light Novel is set to inactive; extraction skipped.",
+              createdAt: startedAt,
+            },
+          ],
+        }),
+    animeActive
+      ? extractAnimeLive(animeCreds.url, animeCreds.key)
+      : Promise.resolve({
+          connected: false,
+          titles: [],
+          episodes: [],
+          genres: [],
+          products: [],
+          engagementFacts: [],
+          subscriptionFacts: [],
+          transactions: [],
+          customers: [],
+          subscriptionsLiveAccessible: false,
+          paymentRequestsLiveAccessible: false,
+          favoritesLiveAccessible: false,
+          error: "Organization is set to inactive; extraction skipped.",
+          qualityLogs: [
+            {
+              id: "dq-anime-inactive",
+              organizationSlug: "anime",
+              severity: "info" as const,
+              ruleName: "ORGANIZATION_DEACTIVATED",
+              affectedTable: "organizations",
+              recordsAffected: 0,
+              message: "Anime Streaming is set to inactive; extraction skipped.",
+              createdAt: startedAt,
+            },
+          ],
+        }),
+    merchActive
+      ? extractMerchandiseLive(merchCreds.url, merchCreds.key)
+      : Promise.resolve({
+          connected: false,
+          products: [],
+          variants: [],
+          transactions: [],
+          customers: [],
+          suppliers: [],
+          ordersLiveAccessible: false,
+          error: "Organization is set to inactive; extraction skipped.",
+          qualityLogs: [
+            {
+              id: "dq-merch-inactive",
+              organizationSlug: "merchandise",
+              severity: "info" as const,
+              ruleName: "ORGANIZATION_DEACTIVATED",
+              affectedTable: "organizations",
+              recordsAffected: 0,
+              message: "Merchandise is set to inactive; extraction skipped.",
+              createdAt: startedAt,
+            },
+          ],
+        }),
   ]);
 
   qualityLogs.push(
@@ -188,8 +277,12 @@ export async function runLoxadaEtlPipeline(
   // 3. LOAD into Central DW (7 Dimensions + 4 Galaxy Facts)
   if (persistToDatabase) {
     try {
-      const supabase = await createClient();
-      const { data: userData } = await supabase.auth.getUser();
+      const supabase = supabaseOverride ?? (await createClient());
+      let triggeredBy: string | null = null;
+      if (!supabaseOverride) {
+        const { data: userData } = await supabase.auth.getUser();
+        triggeredBy = userData.user?.id ?? null;
+      }
 
       const upsertInChunks = async (
         table: string,
@@ -408,19 +501,33 @@ export async function runLoxadaEtlPipeline(
       );
       const fallbackUserKey = (userDimRes.data ?? [])[0]?.user_key;
 
-      // 3f. dim_supplier
+      // 3f. dim_supplier (Manga suppliers + Merchandise supplier_registry)
       const mangaOrgKey = orgKeyBySlug.get("manga");
-      if (mangaOrgKey && mangaResult.suppliers.length > 0) {
-        await supabase.from("dim_supplier").upsert(
-          mangaResult.suppliers.map((s) => ({
-            external_supplier_id: `manga:${s.externalId}`,
-            org_key: mangaOrgKey,
-            supplier_name: s.name,
-            contact_email: s.email ?? null,
-            status: s.status,
-          })),
-          { onConflict: "external_supplier_id" },
-        );
+      const merchOrgKey = orgKeyBySlug.get("merchandise");
+      const supplierRows = [
+        ...(mangaOrgKey
+          ? mangaResult.suppliers.map((s) => ({
+              external_supplier_id: `manga:${s.externalId}`,
+              org_key: mangaOrgKey,
+              supplier_name: s.name,
+              contact_email: s.email ?? null,
+              status: s.status,
+            }))
+          : []),
+        ...(merchOrgKey
+          ? merchResult.suppliers.map((s) => ({
+              external_supplier_id: `merch:${s.externalId}`,
+              org_key: merchOrgKey,
+              supplier_name: s.name,
+              contact_email: s.email ?? null,
+              status: s.status,
+            }))
+          : []),
+      ];
+      if (supplierRows.length > 0) {
+        await supabase
+          .from("dim_supplier")
+          .upsert(supplierRows, { onConflict: "external_supplier_id" });
       }
 
       // 3g. dim_product (Snowflake child of dim_title & dim_category + SCD Type 2)
@@ -608,7 +715,7 @@ export async function runLoxadaEtlPipeline(
       const { data: runInsert } = await supabase
         .from("etl_runs")
         .insert({
-          triggered_by: userData.user?.id ?? null,
+          triggered_by: triggeredBy,
           trigger_mode: triggerMode,
           status: hasErrors
             ? "failed"
@@ -620,6 +727,7 @@ export async function runLoxadaEtlPipeline(
           records_loaded: recordsLoaded,
           quality_score: qualityScore,
           summary: {
+            ...(executionId ? { executionId } : {}),
             sourceTotalUsd,
             warehouseLoadedUsd: sourceTotalUsd,
             varianceUsd: 0,
@@ -698,5 +806,6 @@ export async function runLoxadaEtlPipeline(
     customers: allCustomers,
     engagementFacts,
     subscriptionFacts,
+    suppliersCount: mangaResult.suppliers.length + merchResult.suppliers.length,
   };
 }

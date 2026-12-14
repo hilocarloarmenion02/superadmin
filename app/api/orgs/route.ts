@@ -1,12 +1,16 @@
 import { recordAuditLog, requireAuthenticatedOperator } from "@/lib/audit";
 import { extractAnimeLive } from "@/lib/connectors/anime";
+import { resolveOrgWriteCredentials } from "@/lib/connectors/credentials";
 import { extractMangaLive } from "@/lib/connectors/manga";
 import { extractMerchandiseLive } from "@/lib/connectors/merchandise";
 import { encryptSecret, maskSecret } from "@/lib/crypto";
 import { NextResponse } from "next/server";
 
+const CORE_ORG_SLUGS = new Set(["manga", "anime", "merchandise"]);
+
 export async function POST(request: Request) {
-  const { supabase, errorResponse } = await requireAuthenticatedOperator();
+  const { supabase, operatorProfile, errorResponse } =
+    await requireAuthenticatedOperator();
   if (errorResponse) return errorResponse;
 
   const body = (await request.json()) as {
@@ -28,13 +32,20 @@ export async function POST(request: Request) {
   };
 
   if (body.action === "test_connector") {
+    const resolvedCreds =
+      !body.apiKey && body.slug
+        ? await resolveOrgWriteCredentials(supabase, body.slug)
+        : null;
+    const effectiveUrl = body.supabaseUrl || resolvedCreds?.targetUrl;
+    const effectiveKey = body.apiKey || resolvedCreds?.targetKey;
+
     if (
       body.adapterType === "manga_supabase" ||
       (!body.adapterType && body.slug === "manga")
     ) {
       const testResult = await extractMangaLive(
-        body.supabaseUrl || process.env.MANGA_SUPABASE_URL,
-        body.apiKey || process.env.MANGA_SUPABASE_KEY,
+        effectiveUrl || process.env.MANGA_SUPABASE_URL,
+        effectiveKey || process.env.MANGA_SUPABASE_KEY,
       );
       return NextResponse.json({
         ok: testResult.connected,
@@ -53,8 +64,8 @@ export async function POST(request: Request) {
       (!body.adapterType && body.slug === "anime")
     ) {
       const testResult = await extractAnimeLive(
-        body.supabaseUrl || process.env.ANIME_SUPABASE_URL,
-        body.apiKey || process.env.ANIME_SUPABASE_KEY,
+        effectiveUrl || process.env.ANIME_SUPABASE_URL,
+        effectiveKey || process.env.ANIME_SUPABASE_KEY,
       );
       return NextResponse.json({
         ok: testResult.connected,
@@ -70,8 +81,8 @@ export async function POST(request: Request) {
     }
 
     const testResult = await extractMerchandiseLive(
-      body.supabaseUrl || process.env.MERCH_SUPABASE_URL,
-      body.apiKey || process.env.MERCH_SUPABASE_KEY,
+      effectiveUrl || process.env.MERCH_SUPABASE_URL,
+      effectiveKey || process.env.MERCH_SUPABASE_KEY,
     );
     return NextResponse.json({
       ok: testResult.connected,
@@ -81,6 +92,13 @@ export async function POST(request: Request) {
       ordersLiveAccessible: testResult.ordersLiveAccessible,
       error: testResult.error ?? null,
     });
+  }
+
+  if (operatorProfile?.role !== "superadmin") {
+    return NextResponse.json(
+      { error: "Only Superadmin owners can modify organization settings or connectors." },
+      { status: 403 },
+    );
   }
 
   if (body.action === "toggle_status" && body.id && body.status) {
@@ -105,6 +123,17 @@ export async function POST(request: Request) {
     if (!body.name || !body.slug || !body.code) {
       return NextResponse.json(
         { error: "Name, slug, and code are required" },
+        { status: 400 },
+      );
+    }
+
+    const normalizedSlug = body.slug.toLowerCase().trim();
+    if (!CORE_ORG_SLUGS.has(normalizedSlug)) {
+      return NextResponse.json(
+        {
+          error:
+            "Only the three connected Loxada divisions (manga, anime, merchandise) are supported.",
+        },
         { status: 400 },
       );
     }

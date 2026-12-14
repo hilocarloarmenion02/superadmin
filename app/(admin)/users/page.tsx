@@ -19,14 +19,16 @@ export default function UsersPage() {
   const { snapshot } = useWorkspace();
   const router = useRouter();
   const [busyId, setBusyId] = useState<string | null>(null);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   const handleUpdateUser = async (
     u: StaffUserRecord,
     updates: Partial<Pick<StaffUserRecord, "role" | "status" | "assignedOrgSlug">>,
   ) => {
     setBusyId(u.id);
+    setErrorMsg(null);
     try {
-      await fetch("/api/users", {
+      const res = await fetch("/api/users", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -39,6 +41,11 @@ export default function UsersPage() {
           status: updates.status ?? u.status,
         }),
       });
+      if (!res.ok) {
+        const data = await res.json().catch(() => ({}));
+        setErrorMsg(data.error || "Failed to update team member permissions.");
+        return;
+      }
       router.refresh();
     } finally {
       setBusyId(null);
@@ -52,9 +59,15 @@ export default function UsersPage() {
           Team Permissions &amp; Activity Log
         </h1>
         <p className="text-sm text-muted-foreground">
-          Manage access roles across owners, division leads, analysts, and staff, plus view recent admin activity.
+          Manage access roles across owners, division leads, analysts, and staff, plus view recent admin activity. New operator logins are provisioned directly via Supabase Auth.
         </p>
       </div>
+
+      {errorMsg && (
+        <div className="rounded-lg border border-destructive/40 bg-destructive/10 px-4 py-3 text-sm text-destructive">
+          {errorMsg}
+        </div>
+      )}
 
       <Card>
         <CardHeader>

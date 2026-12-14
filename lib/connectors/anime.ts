@@ -244,7 +244,6 @@ export async function extractAnimeLive(
             incompleteMetadataCount += 1;
           }
           const ratingNum = Number(a.rating ?? 0);
-          const streamTierPrice = a.featured ? 11.99 : 9.99;
 
           return {
             id: `anime-${a.id}`,
@@ -266,8 +265,8 @@ export async function extractAnimeLive(
                 : a.release_year
                   ? `HD Stream (${a.release_year})`
                   : "HD Stream",
-            priceUsd: streamTierPrice,
-            stockQty: 999,
+            priceUsd: 0,
+            stockQty: 0,
             reservedQty: 0,
             reorderThreshold: 0,
             isActive: true,

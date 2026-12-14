@@ -21,6 +21,7 @@ export default function InsightsPage() {
   const { snapshot, money } = useWorkspace();
   const router = useRouter();
   const [busyId, setBusyId] = useState<string | null>(null);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   const clusters = computeRfmClusters(snapshot.customers);
 
@@ -29,8 +30,9 @@ export default function InsightsPage() {
     status: "approved" | "dismissed",
   ) => {
     setBusyId(dec.id);
+    setErrorMsg(null);
     try {
-      await fetch("/api/decisions", {
+      const res = await fetch("/api/decisions", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -43,6 +45,11 @@ export default function InsightsPage() {
           status,
         }),
       });
+      if (!res.ok) {
+        const data = await res.json().catch(() => ({}));
+        setErrorMsg(data.error || "Failed to save decision status.");
+        return;
+      }
       router.refresh();
     } finally {
       setBusyId(null);
@@ -59,6 +66,12 @@ export default function InsightsPage() {
           Customer value segments, product bundles, revenue outlook, and live recommended actions.
         </p>
       </div>
+
+      {errorMsg && (
+        <div className="rounded-lg border border-destructive/40 bg-destructive/10 px-4 py-3 text-sm text-destructive">
+          {errorMsg}
+        </div>
+      )}
 
       {/* Recommended Actions */}
       <Card>

@@ -153,6 +153,9 @@ export default function SettingsPage() {
                   <option value="daily_0200">Nightly (02:00 UTC)</option>
                   <option value="manual_only">Manual Refresh Only</option>
                 </select>
+                <p className="text-[11px] text-muted-foreground mt-1">
+                  Enforced automatically by the scheduled Vercel background sync.
+                </p>
               </div>
               <div>
                 <Label>History Retention (Days)</Label>
