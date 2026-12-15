@@ -12,7 +12,8 @@ import {
 } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { BRONZE_SCHEMA_REGISTRY } from "@/lib/connectors/bronze";
-import { CheckCircle2, Database, GitBranch, History, Layers, RefreshCw, Search } from "lucide-react";
+import { OrgSchemaDiscoveryReport } from "@/lib/connectors/schema-discovery";
+import { CheckCircle2, Database, GitBranch, History, Layers, Radar, RefreshCw, Search } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
 
@@ -35,6 +36,28 @@ export default function WarehousePage() {
   const [bronzeSearch, setBronzeSearch] = useState("");
   const [bronzeOffset, setBronzeOffset] = useState(0);
   const BRONZE_LIMIT = 50;
+
+  const [driftLoading, setDriftLoading] = useState(false);
+  const [driftReports, setDriftReports] = useState<OrgSchemaDiscoveryReport[] | null>(null);
+  const [driftErr, setDriftErr] = useState<string | null>(null);
+
+  const handleScanLiveSchemas = async () => {
+    setDriftLoading(true);
+    setDriftErr(null);
+    try {
+      const res = await fetch("/api/warehouse/schema-drift");
+      const data = await res.json();
+      if (res.ok && data.ok) {
+        setDriftReports(Array.isArray(data.reports) ? data.reports : []);
+      } else {
+        setDriftErr(data.error || "Unable to inspect live department schemas.");
+      }
+    } catch {
+      setDriftErr("Network error while scanning department OpenAPI specs.");
+    } finally {
+      setDriftLoading(false);
+    }
+  };
 
   const loadBronzePreview = async (
     s: BronzeSchemaKey,
@@ -733,6 +756,83 @@ export default function WarehousePage() {
                 </>
               )}
             </>
+          )}
+        </CardContent>
+      </Card>
+
+      {/* Live OpenAPI Schema Discovery (Detects dept schema updates automatically) */}
+      <Card>
+        <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-3">
+          <div>
+            <CardTitle className="text-base flex items-center gap-2">
+              <Radar className="h-4 w-4 text-sky-500" />
+              Live API Schema Discovery (Auto-Detect Dept Changes)
+            </CardTitle>
+            <CardDescription>
+              Queries each department&apos;s Supabase OpenAPI endpoint (<code>/rest/v1/</code>) directly to uncover new tables and columns even when schemas change without notice.
+            </CardDescription>
+          </div>
+          <Button
+            size="sm"
+            variant="outline"
+            onClick={handleScanLiveSchemas}
+            disabled={driftLoading}
+            className="gap-1.5 text-xs"
+          >
+            <Radar className={`h-3.5 w-3.5 ${driftLoading ? "animate-spin" : ""}`} />
+            {driftLoading ? "Scanning APIs..." : "Scan Live Schemas"}
+          </Button>
+        </CardHeader>
+        <CardContent className="space-y-3 text-xs">
+          {driftErr && (
+            <div className="rounded-md border border-destructive/40 bg-destructive/10 p-2.5 text-destructive">
+              {driftErr}
+            </div>
+          )}
+          {driftReports ? (
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+              {driftReports.map((rep) => (
+                <div key={rep.schemaName} className="rounded-lg border p-3 space-y-2">
+                  <div className="flex items-center justify-between">
+                    <span className="font-mono font-semibold">{rep.schemaName}</span>
+                    <Badge variant={rep.connected ? "outline" : "destructive"} className="text-[10px]">
+                      {rep.connected
+                        ? `${rep.liveTablesCount} live vs ${rep.registeredTablesCount} mirrored`
+                        : "Offline"}
+                    </Badge>
+                  </div>
+                  {rep.error ? (
+                    <p className="text-destructive text-[11px]">{rep.error}</p>
+                  ) : rep.newTables.length > 0 ? (
+                    <div className="space-y-1">
+                      <div className="font-medium text-amber-600 dark:text-amber-400">
+                        +{rep.newTables.length} new table(s)/view(s) discovered:
+                      </div>
+                      <div className="max-h-32 overflow-y-auto flex flex-wrap gap-1">
+                        {rep.newTables.map((nt) => (
+                          <Badge
+                            key={nt.table}
+                            variant="secondary"
+                            className="font-mono text-[10px]"
+                            title={nt.columns.join(", ")}
+                          >
+                            {nt.table} ({nt.columns.length} cols)
+                          </Badge>
+                        ))}
+                      </div>
+                    </div>
+                  ) : (
+                    <p className="text-muted-foreground">
+                      All {rep.liveTablesCount} live tables/views match the registered Bronze schema.
+                    </p>
+                  )}
+                </div>
+              ))}
+            </div>
+          ) : (
+            <p className="text-muted-foreground">
+              Click <strong>Scan Live Schemas</strong> to pull live table and column definitions from Manga, Anime, and Merchandise REST APIs.
+            </p>
           )}
         </CardContent>
       </Card>

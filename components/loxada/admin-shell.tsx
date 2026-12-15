@@ -122,20 +122,118 @@ export function AdminShell({
     }
   };
 
-  const physicalLowStockCount = snapshot.products.filter(
-    (p) =>
-      p.orgSlug !== "anime" &&
-      !p.formatOrSize.toLowerCase().includes("digital") &&
-      p.stockQty <= p.reorderThreshold &&
-      p.reorderThreshold > 0,
-  ).length;
-  const zeroStockVariantsCount = snapshot.intelligence.supplyHealth.zeroStockVariants;
-  const warningLogs =
-    snapshot.etlRuns[0]?.logs.filter((l) => l.severity !== "info") ?? [];
-  const notifCount =
-    zeroStockVariantsCount +
-    (zeroStockVariantsCount === 0 ? physicalLowStockCount : 0) +
-    warningLogs.length;
+  const money = (usd: number) =>
+    formatMoney(usd, currency, snapshot.settings.usdToPhpRate);
+
+  const ownerAlerts = (() => {
+    const alerts: {
+      id: string;
+      severity: "danger" | "warn" | "info";
+      title: string;
+      detail: string;
+      href: string;
+      cta: string;
+    }[] = [];
+
+    // 1. Broken active department connectors
+    for (const org of snapshot.organizations) {
+      if (
+        org.status === "active" &&
+        (org.connector.lastSyncStatus === "error" ||
+          org.connector.lastSyncStatus === "failed" ||
+          Boolean(org.connector.lastError))
+      ) {
+        alerts.push({
+          id: `conn-${org.slug}`,
+          severity: "danger",
+          title: `${org.name} sync error`,
+          detail: org.connector.lastError || "Connector failed during latest sync.",
+          href: "/orgs",
+          cta: "Check Connections →",
+        });
+      }
+    }
+
+    // 2. Severe monthly margin / return anomalies (negative profit or >= 15% cancel/return spike)
+    const anomalyMonths = [...snapshot.intelligence.monthlyOps]
+      .filter((m) => m.netProfitUsd < 0 || m.cancelReturnPct >= 15)
+      .reverse()
+      .slice(0, 2);
+    for (const m of anomalyMonths) {
+      alerts.push({
+        id: `month-${m.month}`,
+        severity: "danger",
+        title: `${m.month}: ${m.netProfitUsd < 0 ? "Net Loss" : "High Cancel/Return"} (${m.cancelReturnPct.toFixed(1)}%)`,
+        detail: `Net ${money(m.netProfitUsd)} • ${money(m.opExAndReturnsUsd)} OpEx & returns across ${m.orders} orders`,
+        href: "/reports",
+        cta: "Inspect Monthly P&L →",
+      });
+    }
+
+    // 3. Pending prescriptive owner decisions
+    const pendingDecisions = snapshot.decisions.filter(
+      (d) => d.status === "pending",
+    );
+    if (pendingDecisions.length > 0) {
+      alerts.push({
+        id: "owner-decisions",
+        severity: "warn",
+        title: `${pendingDecisions.length} owner decision${pendingDecisions.length === 1 ? "" : "s"} awaiting approval`,
+        detail: pendingDecisions[0].title,
+        href: "/insights",
+        cta: "Review Owner Moves →",
+      });
+    }
+
+    // 4. Imminent best-seller stockout runway (<= 21 days left)
+    const urgentRunway = snapshot.intelligence.stockoutRunway.filter(
+      (r) => r.estDaysLeft <= 21,
+    );
+    if (urgentRunway.length > 0) {
+      alerts.push({
+        id: "urgent-runway",
+        severity: "warn",
+        title: `${urgentRunway.length} fast-moving SKU${urgentRunway.length === 1 ? "" : "s"} under 21-day runway`,
+        detail: `${urgentRunway[0].productName} (${urgentRunway[0].sizeOrFormat}) — ${urgentRunway[0].estDaysLeft}d left (${urgentRunway[0].stock} units)`,
+        href: "/inventory",
+        cta: "Open Stockout Runway →",
+      });
+    }
+
+    // 5. Single-supplier procurement dependency
+    const supply = snapshot.intelligence.supplyHealth;
+    if (
+      supply.totalRegisteredSuppliers > 1 &&
+      supply.activePoSuppliers <= 1 &&
+      supply.totalPos > 0
+    ) {
+      alerts.push({
+        id: "supplier-risk",
+        severity: "info",
+        title: `Single-supplier PO reliance (${supply.activePoSuppliers}/${supply.totalRegisteredSuppliers} active)`,
+        detail: `All ${supply.totalPos} purchase orders routed to 1 active vendor (${supply.avgSupplierLeadDays !== null ? `${supply.avgSupplierLeadDays.toFixed(1)}d` : "—"} avg lead).`,
+        href: "/inventory",
+        cta: "Review Supplier POs →",
+      });
+    }
+
+    // 6. Pending Anime manual payment receipts blocking subscriber activation
+    const pendingAnimePay =
+      snapshot.intelligence.audienceHealth.animePendingPayCount;
+    if (pendingAnimePay > 0) {
+      alerts.push({
+        id: "anime-payments",
+        severity: "warn",
+        title: `${pendingAnimePay} Anime payment receipt${pendingAnimePay === 1 ? "" : "s"} pending`,
+        detail: "Subscriber upgrades waiting on payment verification.",
+        href: "/orgs/anime",
+        cta: "Open Anime Unit →",
+      });
+    }
+
+    return alerts;
+  })();
+  const notifCount = ownerAlerts.length;
 
   const handleRunEtl = async () => {
     setEtlRunning(true);
@@ -157,9 +255,6 @@ export function AdminShell({
       setEtlRunning(false);
     }
   };
-
-  const money = (usd: number) =>
-    formatMoney(usd, currency, snapshot.settings.usdToPhpRate);
 
   const sidebarContent = (
     <div className="flex flex-col h-full">
@@ -379,9 +474,9 @@ export function AdminShell({
                   )}
                 </Button>
                 {notifOpen && (
-                  <div className="absolute right-0 mt-2 w-80 rounded-lg border bg-popover p-3 shadow-lg z-50 space-y-2">
+                  <div className="absolute right-0 mt-2 w-96 rounded-lg border bg-popover p-3 shadow-lg z-50 space-y-2.5">
                     <div className="flex items-center justify-between text-xs font-semibold">
-                      <span>Alerts &amp; Stock Watchlist</span>
+                      <span>Executive Alerts ({notifCount})</span>
                       <button
                         onClick={() => setNotifOpen(false)}
                         className="text-muted-foreground hover:text-foreground"
@@ -389,29 +484,38 @@ export function AdminShell({
                         Close
                       </button>
                     </div>
-                    <div className="text-xs text-muted-foreground space-y-1.5 max-h-60 overflow-y-auto">
-                      {(zeroStockVariantsCount > 0 || physicalLowStockCount > 0) && (
+                    <div className="text-xs text-muted-foreground space-y-2 max-h-80 overflow-y-auto">
+                      {ownerAlerts.map((alert) => (
                         <Link
-                          href="/inventory"
+                          key={alert.id}
+                          href={alert.href}
                           onClick={() => setNotifOpen(false)}
-                          className="block rounded border p-2 hover:bg-accent"
+                          className="block rounded-md border p-2.5 hover:bg-accent transition-colors space-y-1"
                         >
-                          <div className="font-medium text-amber-600 dark:text-amber-400">
-                            {zeroStockVariantsCount} out-of-stock variants • {physicalLowStockCount} low physical items
+                          <div
+                            className={`font-semibold ${
+                              alert.severity === "danger"
+                                ? "text-rose-600 dark:text-rose-400"
+                                : alert.severity === "warn"
+                                  ? "text-amber-600 dark:text-amber-400"
+                                  : "text-foreground"
+                            }`}
+                          >
+                            {alert.title}
                           </div>
-                          <div>Review Inventory →</div>
+                          <div className="text-[11px] leading-snug">
+                            {alert.detail}
+                          </div>
+                          <div className="text-[11px] font-medium text-primary">
+                            {alert.cta}
+                          </div>
                         </Link>
-                      )}
-                      {warningLogs.map((w) => (
-                        <div key={w.id} className="rounded border p-2">
-                          <div className="font-medium text-foreground">
-                            {w.ruleName}
-                          </div>
-                          <div>{w.message}</div>
-                        </div>
                       ))}
                       {notifCount === 0 && (
-                        <div>All systems healthy. No alerts.</div>
+                        <div className="py-2">
+                          No executive exceptions or pending approvals. All business
+                          units healthy.
+                        </div>
                       )}
                     </div>
                   </div>

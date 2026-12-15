@@ -376,16 +376,30 @@ export async function runLoxadaEtlPipeline(
         table: string,
         rows: Record<string, unknown>[],
         onConflict: string,
+        chunkSize = 350,
       ) => {
-        for (let i = 0; i < rows.length; i += 500) {
-          await supabase
+        for (let i = 0; i < rows.length; i += chunkSize) {
+          const { error } = await supabase
             .from(table)
-            .upsert(rows.slice(i, i + 500) as never[], { onConflict });
+            .upsert(rows.slice(i, i + chunkSize) as never[], { onConflict });
+          if (error) {
+            qualityLogs.push({
+              id: `dq-load-${table}-${i}`,
+              organizationSlug: "global",
+              severity: "warning",
+              ruleName: "DW_LOAD_WARNING",
+              affectedTable: table,
+              recordsAffected: Math.min(chunkSize, rows.length - i),
+              message: `Load warning on ${table}: ${error.message.slice(0, 140)}`,
+              createdAt: startedAt,
+            });
+          }
         }
       };
 
       if (products.length > 0) {
-        await supabase.from("stg_products").upsert(
+        await upsertInChunks(
+          "stg_products",
           products.map((p) => ({
             organization_slug: p.orgSlug,
             external_product_id: p.externalId,
@@ -399,10 +413,11 @@ export async function runLoxadaEtlPipeline(
             stock_qty: p.stockQty,
             reserved_qty: p.reservedQty,
             is_active: p.isActive,
-            raw_payload: p.raw ?? {},
+            raw_payload: {},
             extracted_at: startedAt,
           })),
-          { onConflict: "organization_slug,external_product_id" },
+          "organization_slug,external_product_id",
+          350,
         );
       }
 
@@ -484,14 +499,16 @@ export async function runLoxadaEtlPipeline(
       ).filter(Boolean);
 
       if (uniqueTitles.length > 0) {
-        await supabase.from("dim_title").upsert(
+        await upsertInChunks(
+          "dim_title",
           uniqueTitles.map((titleName) => ({
             title_slug: slugify(titleName),
             title_name: titleName,
             title_type: "Cross-Media IP",
             status: "ongoing",
           })),
-          { onConflict: "title_slug" },
+          "title_slug",
+          350,
         );
       }
 
@@ -555,9 +572,7 @@ export async function runLoxadaEtlPipeline(
         .filter((r): r is NonNullable<typeof r> => r !== null);
 
       if (timeRows.length > 0) {
-        await supabase
-          .from("dim_time")
-          .upsert(timeRows, { onConflict: "time_id" });
+        await upsertInChunks("dim_time", timeRows, "time_id", 400);
       }
 
       // Resolve Surrogate Keys
@@ -618,13 +633,16 @@ export async function runLoxadaEtlPipeline(
           .upsert(supplierRows, { onConflict: "external_supplier_id" });
       }
 
-      // 3g. dim_product (Snowflake child of dim_title & dim_category + SCD Type 2)
+      // 3g. dim_product (Snowflake child of dim_title & dim_category + Batched SCD Type 2)
       const currentProdMap = new Map(
         (currentProdRes.data ?? []).map((r) => [
           `${r.org_key}:${r.natural_product_id}`,
           r,
         ]),
       );
+
+      const toCloseProductKeys: number[] = [];
+      const toInsertDimProducts: Record<string, unknown>[] = [];
 
       for (const p of products) {
         const oKey = orgKeyBySlug.get(p.orgSlug);
@@ -634,7 +652,7 @@ export async function runLoxadaEtlPipeline(
         const existing = currentProdMap.get(`${oKey}:${p.externalId}`);
 
         if (!existing) {
-          await supabase.from("dim_product").insert({
+          toInsertDimProducts.push({
             natural_product_id: p.externalId,
             org_key: oKey,
             title_key: tKey,
@@ -651,12 +669,8 @@ export async function runLoxadaEtlPipeline(
           existing.category !== p.category ||
           Number(existing.unit_price) !== Number(p.priceUsd)
         ) {
-          await supabase
-            .from("dim_product")
-            .update({ effective_to: startedAt, is_current: false })
-            .eq("product_key", existing.product_key);
-
-          await supabase.from("dim_product").insert({
+          toCloseProductKeys.push(existing.product_key);
+          toInsertDimProducts.push({
             natural_product_id: p.externalId,
             org_key: oKey,
             title_key: tKey,
@@ -667,6 +681,30 @@ export async function runLoxadaEtlPipeline(
             unit_price: p.priceUsd,
             effective_from: startedAt,
             is_current: true,
+          });
+        }
+      }
+
+      for (let i = 0; i < toCloseProductKeys.length; i += 200) {
+        await supabase
+          .from("dim_product")
+          .update({ effective_to: startedAt, is_current: false })
+          .in("product_key", toCloseProductKeys.slice(i, i + 200));
+      }
+      for (let i = 0; i < toInsertDimProducts.length; i += 350) {
+        const { error: prodInsErr } = await supabase
+          .from("dim_product")
+          .insert(toInsertDimProducts.slice(i, i + 350));
+        if (prodInsErr) {
+          qualityLogs.push({
+            id: `dq-dim-product-${i}`,
+            organizationSlug: "global",
+            severity: "warning",
+            ruleName: "DIM_PRODUCT_LOAD_WARNING",
+            affectedTable: "dim_product",
+            recordsAffected: Math.min(350, toInsertDimProducts.length - i),
+            message: `dim_product batch error: ${prodInsErr.message.slice(0, 140)}`,
+            createdAt: startedAt,
           });
         }
       }
@@ -691,7 +729,8 @@ export async function runLoxadaEtlPipeline(
         .map((tx) => {
           const oKey = orgKeyBySlug.get(tx.orgSlug);
           const uKey = userKeyByExt.get(tx.customerId) ?? fallbackUserKey;
-          if (!oKey || !uKey) return null;
+          const tId = Number(tx.txDate.slice(0, 10).replace(/-/g, ""));
+          if (!oKey || !uKey || !Number.isFinite(tId) || tId < 19000101) return null;
           const cleanName = tx.productName.replace(/\s*\([^)]+\)\s*$/, "");
           return {
             source_tx_key: `${tx.orgSlug}:${tx.externalTxId}:${tx.id}`,
@@ -699,7 +738,7 @@ export async function runLoxadaEtlPipeline(
             user_key: uKey,
             title_key: titleKeyBySlug.get(slugify(tx.titleName)) ?? null,
             product_key: prodKeyByName.get(cleanName) ?? null,
-            time_id: Number(tx.txDate.slice(0, 10).replace(/-/g, "")),
+            time_id: tId,
             subsystem: tx.orgName,
             quantity: tx.quantity,
             unit_price: tx.unitPriceUsd,
@@ -711,7 +750,7 @@ export async function runLoxadaEtlPipeline(
         .filter((r): r is NonNullable<typeof r> => r !== null);
 
       if (factSalesRows.length > 0) {
-        await upsertInChunks("fact_sales", factSalesRows, "source_tx_key");
+        await upsertInChunks("fact_sales", factSalesRows, "source_tx_key", 350);
       }
 
       // 3i. fact_subs (Anime only)
@@ -760,9 +799,12 @@ export async function runLoxadaEtlPipeline(
         .filter((r): r is NonNullable<typeof r> => r !== null);
 
       if (invSnapshotRows.length > 0) {
-        await supabase
-          .from("fact_inventory_snapshot")
-          .upsert(invSnapshotRows, { onConflict: "snapshot_key" });
+        await upsertInChunks(
+          "fact_inventory_snapshot",
+          invSnapshotRows,
+          "snapshot_key",
+          350,
+        );
       }
 
       // 3k. fact_engagement (Manga series_views/reviews + Anime favorites/episodes/rating)
@@ -772,12 +814,13 @@ export async function runLoxadaEtlPipeline(
           const tKey =
             titleKeyBySlug.get(slugify(e.titleName)) ??
             Array.from(titleKeyBySlug.values())[0];
-          if (!oKey || !tKey) return null;
+          const tId = Number(e.recordedAt.slice(0, 10).replace(/-/g, ""));
+          if (!oKey || !tKey || !Number.isFinite(tId) || tId < 19000101) return null;
           return {
             source_engagement_key: e.id,
             org_key: oKey,
             title_key: tKey,
-            time_id: Number(e.recordedAt.slice(0, 10).replace(/-/g, "")),
+            time_id: tId,
             views_count: e.viewsCount,
             follows_or_favorites: e.followsOrFavorites,
             episode_or_chapter_count: e.episodeOrChapterCount,
@@ -788,9 +831,12 @@ export async function runLoxadaEtlPipeline(
         .filter((r): r is NonNullable<typeof r> => r !== null);
 
       if (factEngRows.length > 0) {
-        await supabase
-          .from("fact_engagement")
-          .upsert(factEngRows, { onConflict: "source_engagement_key" });
+        await upsertInChunks(
+          "fact_engagement",
+          factEngRows,
+          "source_engagement_key",
+          350,
+        );
       }
 
       recordsLoaded =
@@ -874,17 +920,19 @@ export async function runLoxadaEtlPipeline(
       }
 
       if (runInsert?.id && qualityLogs.length > 0) {
-        await supabase.from("etl_data_quality_logs").insert(
-          qualityLogs.map((l) => ({
-            etl_run_id: runInsert.id,
-            organization_slug: l.organizationSlug,
-            severity: l.severity,
-            rule_name: l.ruleName,
-            affected_table: l.affectedTable,
-            records_affected: l.recordsAffected,
-            message: l.message,
-          })),
-        );
+        for (let i = 0; i < qualityLogs.length; i += 200) {
+          await supabase.from("etl_data_quality_logs").insert(
+            qualityLogs.slice(i, i + 200).map((l) => ({
+              etl_run_id: runInsert.id,
+              organization_slug: l.organizationSlug,
+              severity: l.severity,
+              rule_name: l.ruleName,
+              affected_table: l.affectedTable,
+              records_affected: l.recordsAffected,
+              message: l.message,
+            })),
+          );
+        }
       }
 
       for (const [org, ok, err] of [
@@ -903,8 +951,20 @@ export async function runLoxadaEtlPipeline(
             .eq("organization_id", org.id);
         }
       }
-    } catch {
-      // Non-fatal if DB schema hasn't been migrated yet
+    } catch (persistErr) {
+      qualityLogs.push({
+        id: `dq-persist-err-${Date.now()}`,
+        organizationSlug: "global",
+        severity: "error",
+        ruleName: "DW_PERSISTENCE_EXCEPTION",
+        affectedTable: "etl_runs",
+        recordsAffected: 0,
+        message:
+          persistErr instanceof Error
+            ? persistErr.message.slice(0, 200)
+            : "Warehouse load failed unexpectedly.",
+        createdAt: new Date().toISOString(),
+      });
     }
   }
 
