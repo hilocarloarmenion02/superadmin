@@ -241,55 +241,148 @@ export default function TransactionsPage() {
         </CardContent>
       </Card>
 
-      {selectedTx && (
-        <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
-          <Card className="w-full max-w-md">
-            <CardHeader className="flex flex-row items-center justify-between">
-              <div>
-                <CardTitle className="text-lg">
-                  Transaction {selectedTx.externalTxId}
-                </CardTitle>
-                <CardDescription>{selectedTx.orgName}</CardDescription>
-              </div>
-              <button onClick={() => setSelectedTx(null)}>
-                <X className="h-4 w-4" />
-              </button>
-            </CardHeader>
-            <CardContent className="space-y-2 text-sm">
-              <div className="flex justify-between border-b pb-2">
-                <span className="text-muted-foreground">Product</span>
-                <span className="font-medium text-right">
-                  {selectedTx.productName}
-                </span>
-              </div>
-              <div className="flex justify-between border-b pb-2">
-                <span className="text-muted-foreground">Series / IP</span>
-                <span>{selectedTx.titleName}</span>
-              </div>
-              <div className="flex justify-between border-b pb-2">
-                <span className="text-muted-foreground">Customer</span>
-                <span>{selectedTx.customerName}</span>
-              </div>
-              <div className="flex justify-between border-b pb-2">
-                <span className="text-muted-foreground">Quantity × Unit</span>
-                <span>
-                  {selectedTx.quantity} × {money(selectedTx.unitPriceUsd)}
-                </span>
-              </div>
-              <div className="flex justify-between border-b pb-2">
-                <span className="text-muted-foreground">Payment</span>
-                <span>
-                  {selectedTx.paymentMethod} ({selectedTx.paymentStatus})
-                </span>
-              </div>
-              <div className="flex justify-between pt-1 font-bold">
-                <span>Total</span>
-                <span>{money(selectedTx.totalAmountUsd)}</span>
-              </div>
-            </CardContent>
-          </Card>
-        </div>
-      )}
+      {selectedTx && (() => {
+        const txShipments = (snapshot.ops?.shipments ?? []).filter(
+          (s) => s.orderNumber === selectedTx.externalTxId,
+        );
+        const txEvents = (snapshot.ops?.orderStatusEvents ?? []).filter(
+          (e) => e.orderNumber === selectedTx.externalTxId,
+        );
+        const txReturns = (snapshot.ops?.returnsRefunds ?? []).filter(
+          (r) => r.orderId === selectedTx.externalTxId,
+        );
+        return (
+          <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
+            <Card className="w-full max-w-xl max-h-[85vh] overflow-y-auto">
+              <CardHeader className="flex flex-row items-center justify-between">
+                <div>
+                  <CardTitle className="text-lg">
+                    Transaction {selectedTx.externalTxId}
+                  </CardTitle>
+                  <CardDescription>{selectedTx.orgName}</CardDescription>
+                </div>
+                <button onClick={() => setSelectedTx(null)}>
+                  <X className="h-4 w-4" />
+                </button>
+              </CardHeader>
+              <CardContent className="space-y-4 text-sm">
+                <div className="space-y-2">
+                  <div className="flex justify-between border-b pb-2">
+                    <span className="text-muted-foreground">Product</span>
+                    <span className="font-medium text-right">
+                      {selectedTx.productName}
+                    </span>
+                  </div>
+                  <div className="flex justify-between border-b pb-2">
+                    <span className="text-muted-foreground">Series / IP</span>
+                    <span>{selectedTx.titleName}</span>
+                  </div>
+                  <div className="flex justify-between border-b pb-2">
+                    <span className="text-muted-foreground">Customer</span>
+                    <span>{selectedTx.customerName}</span>
+                  </div>
+                  <div className="flex justify-between border-b pb-2">
+                    <span className="text-muted-foreground">
+                      Quantity × Unit
+                    </span>
+                    <span>
+                      {selectedTx.quantity} × {money(selectedTx.unitPriceUsd)}
+                    </span>
+                  </div>
+                  <div className="flex justify-between border-b pb-2">
+                    <span className="text-muted-foreground">Payment</span>
+                    <span>
+                      {selectedTx.paymentMethod} ({selectedTx.paymentStatus})
+                    </span>
+                  </div>
+                  <div className="flex justify-between pt-1 font-bold">
+                    <span>Total</span>
+                    <span>{money(selectedTx.totalAmountUsd)}</span>
+                  </div>
+                </div>
+
+                {/* Shipment & Carrier Tracking */}
+                <div className="rounded-lg border p-3 space-y-2 text-xs">
+                  <div className="font-semibold text-foreground">
+                    Shipment &amp; Delivery Wait Time
+                  </div>
+                  {txShipments.length > 0 ? (
+                    txShipments.map((sh) => (
+                      <div key={sh.id} className="space-y-1">
+                        <div className="flex justify-between">
+                          <span className="text-muted-foreground">
+                            {sh.carrier} ({sh.trackingNumber || "No tracking #"})
+                          </span>
+                          <Badge variant="outline" className="text-[10px]">
+                            {sh.status}
+                          </Badge>
+                        </div>
+                        <div className="text-muted-foreground">
+                          Wait: {sh.waitDaysTotal !== null ? `${sh.waitDaysTotal}d total` : "In progress"}{" "}
+                          {sh.transitDays !== null ? `• Transit ${sh.transitDays}d` : ""}
+                        </div>
+                      </div>
+                    ))
+                  ) : (
+                    <p className="text-muted-foreground">
+                      No carrier shipment record attached to this line item.
+                    </p>
+                  )}
+                </div>
+
+                {/* Order Lifecycle Timeline */}
+                {txEvents.length > 0 && (
+                  <div className="rounded-lg border p-3 space-y-2 text-xs">
+                    <div className="font-semibold text-foreground">
+                      Order Lifecycle Timeline ({txEvents.length})
+                    </div>
+                    <div className="space-y-1.5">
+                      {txEvents.map((ev) => (
+                        <div
+                          key={ev.id}
+                          className="flex items-center justify-between border-b last:border-0 pb-1"
+                        >
+                          <span>
+                            {ev.fromStatus ? `${ev.fromStatus} → ` : ""}
+                            <strong>{ev.toStatus}</strong>
+                            {ev.reason ? ` (${ev.reason})` : ""}
+                          </span>
+                          <span className="text-muted-foreground font-mono text-[11px]">
+                            {ev.createdAt.slice(0, 10)}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {/* Returns & Refunds */}
+                {txReturns.length > 0 && (
+                  <div className="rounded-lg border border-rose-500/30 bg-rose-500/5 p-3 space-y-1.5 text-xs">
+                    <div className="font-semibold text-rose-600 dark:text-rose-400">
+                      Returns &amp; Refunds ({txReturns.length})
+                    </div>
+                    {txReturns.map((ret) => (
+                      <div
+                        key={ret.id}
+                        className="flex items-center justify-between"
+                      >
+                        <span>
+                          {ret.reason} ({ret.status})
+                          {ret.restock ? " • Restocked" : ""}
+                        </span>
+                        <span className="font-mono font-semibold">
+                          -{money(ret.refundAmountUsd)}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </CardContent>
+            </Card>
+          </div>
+        );
+      })()}
     </div>
   );
 }

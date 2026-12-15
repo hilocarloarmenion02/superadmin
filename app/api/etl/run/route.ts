@@ -3,6 +3,8 @@ import { runLoxadaEtlPipeline } from "@/lib/dw/etl";
 import { getWorkspaceSnapshot } from "@/lib/dw/repository";
 import { NextResponse } from "next/server";
 
+export const maxDuration = 60;
+
 export async function POST() {
   const { errorResponse } = await requireAuthenticatedOperator();
   if (errorResponse) return errorResponse;

@@ -4,8 +4,11 @@ import {
   EngagementFactRecord,
   ForecastPoint,
   PrescriptiveDecision,
+  ReturnRefundRecord,
   SubscriptionFactRecord,
+  SupplierPoRecord,
   UnifiedCustomer,
+  UnifiedProduct,
   UnifiedTransaction,
   UnifiedVariant,
 } from "@/lib/types";
@@ -49,18 +52,21 @@ export function computeSalesForecast(
 ): ForecastPoint[] {
   // Aggregate realized monthly revenue (store orders + active subscription MRR without double-counting Anime payment requests)
   const monthly = new Map<string, number>();
+  const currentMonth = new Date().toISOString().slice(0, 7);
 
   for (const tx of transactions) {
     if (tx.orgSlug === "anime" || !isRealizedTransaction(tx)) continue;
     const d = new Date(tx.txDate);
     if (Number.isNaN(d.getTime())) continue;
     const key = `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, "0")}`;
+    if (key > currentMonth) continue;
     monthly.set(key, (monthly.get(key) ?? 0) + tx.totalAmountUsd);
   }
   for (const sub of subscriptionFacts) {
     const d = new Date(sub.startedAt);
     if (Number.isNaN(d.getTime())) continue;
     const key = `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, "0")}`;
+    if (key > currentMonth) continue;
     monthly.set(key, (monthly.get(key) ?? 0) + sub.mrrUsd);
   }
 
@@ -238,10 +244,16 @@ export function generateLivePrescriptiveDecisions(
   transactions: UnifiedTransaction[],
   subscriptionFacts: SubscriptionFactRecord[],
   engagementFacts: EngagementFactRecord[],
+  extra?: {
+    products?: UnifiedProduct[];
+    returnsRefunds?: ReturnRefundRecord[];
+    supplierPos?: SupplierPoRecord[];
+    crossOrgOverlapCount?: number;
+  },
 ): PrescriptiveDecision[] {
   const list: PrescriptiveDecision[] = [];
 
-  // 1. Merchandise Stockout / Restock Alert
+  // 1. Merchandise Stockout / Restock Alert (only when real zero/low variants exist)
   const merchVariants = variants.filter((v) => v.orgSlug === "merchandise");
   const outOfStock = merchVariants.filter((v) => v.stock <= 0);
   const lowStock = merchVariants.filter(
@@ -255,42 +267,72 @@ export function generateLivePrescriptiveDecisions(
     ).join(", ");
     list.push({
       id: "live-merch-restock",
-      title: "Restock Out-of-Stock Merchandise Size Variants",
+      title: "Restock Depleted Merchandise Size Variants",
       category: "inventory_restock",
       targetOrgSlug: "merchandise",
       supportingMetrics: {
         "Out of Stock": `${outOfStock.length} variants`,
         "Low Stock": `${lowStock.length} variants`,
       },
-      recommendationText: `${outOfStock.length} size variants are at 0 units and ${lowStock.length} are at/below threshold (including ${sampleNames || "top apparel"}). Issue supplier restock orders for depleted sizes.`,
+      recommendationText: `${outOfStock.length} size variants are at 0 units and ${lowStock.length} are at/below threshold (${sampleNames || "top apparel"}). Issue supplier restock orders.`,
       status: "pending",
     });
   }
 
-  // 2. Merchandise Order Cancellation Rate Alert
+  // 2. Merchandise Returns + Cancellation Leakage Alert
   const merchTxs = transactions.filter((t) => t.orgSlug === "merchandise");
   const merchCancelled = merchTxs.filter((t) => t.txStatus === "cancelled");
+  const merchReturns = (extra?.returnsRefunds ?? []).filter(
+    (r) => r.orgSlug === "merchandise" && r.status !== "rejected",
+  );
   if (merchTxs.length >= 10) {
     const cancelRate = (merchCancelled.length / merchTxs.length) * 100;
-    if (cancelRate >= 10) {
+    const retUsd = merchReturns.reduce((s, r) => s + r.refundAmountUsd, 0);
+    if (cancelRate >= 8 || merchReturns.length >= 10) {
       const lostUsd = merchCancelled.reduce((s, t) => s + t.totalAmountUsd, 0);
       list.push({
         id: "live-merch-cancellations",
-        title: "Reduce Merchandise Order Cancellations",
+        title: "Plug Merchandise Returns & Checkout Cancellation Leak",
         category: "pricing_promo",
         targetOrgSlug: "merchandise",
         supportingMetrics: {
           "Cancellation Rate": `${cancelRate.toFixed(1)}%`,
-          "Cancelled Items": merchCancelled.length,
-          "Unrealized Value": `$${lostUsd.toFixed(0)}`,
+          "Completed Returns": merchReturns.length,
+          "Leaked Value": `$${Math.round(lostUsd + retUsd).toLocaleString()}`,
         },
-        recommendationText: `${merchCancelled.length} of ${merchTxs.length} Merchandise order items are cancelled (${cancelRate.toFixed(1)}%). Review pending payment timeouts and out-of-stock checkout holds.`,
+        recommendationText: `${merchCancelled.length} cancelled order items ($${lostUsd.toFixed(0)}) and ${merchReturns.length} returns ($${retUsd.toFixed(0)}) are draining Merchandise margin. Audit 3-day pre-ship delays and top return reasons.`,
         status: "pending",
       });
     }
   }
 
-  // 3. Anime Pending Payment Requests & Renewals
+  // 3. Unvarianted Catalog & Single-Supplier Concentration Alert
+  const merchProducts = (extra?.products ?? []).filter(
+    (p) => p.orgSlug === "merchandise",
+  );
+  const trackedProds = new Set(merchVariants.map((v) => v.productId)).size;
+  const activeSuppliers = new Set(
+    (extra?.supplierPos ?? []).map((p) => p.supplierName),
+  ).size;
+  if (
+    merchProducts.length > 100 &&
+    trackedProds < merchProducts.length * 0.25
+  ) {
+    list.push({
+      id: "live-merch-catalog-concentration",
+      title: "De-Risk Unvarianted Merch Catalog & Single-Supplier Reliance",
+      category: "inventory_restock",
+      targetOrgSlug: "merchandise",
+      supportingMetrics: {
+        "Tracked Variant SKUs": `${trackedProds}/${merchProducts.length}`,
+        "Active PO Suppliers": `${activeSuppliers}/6`,
+      },
+      recommendationText: `${merchProducts.length - trackedProds} Merchandise items lack size variant stock tracking while ${activeSuppliers} supplier fulfilled all POs. Onboard additional verified suppliers and diversify beyond My Hero Academia.`,
+      status: "pending",
+    });
+  }
+
+  // 4. Anime Pending Payment Requests & Cross-Org Expansion
   const pendingAnimePay = transactions.filter(
     (t) => t.orgSlug === "anime" && t.paymentStatus === "pending",
   );
@@ -308,26 +350,28 @@ export function generateLivePrescriptiveDecisions(
         "Pending Payments": pendingAnimePay.length,
         "Expiring (7d)": expiringAnime,
       },
-      recommendationText: `${pendingAnimePay.length} Anime payment request(s) await receipt verification and ${expiringAnime} subscription(s) renew within 7 days. Approve verified receipts to unlock subscriber access.`,
+      recommendationText: `${pendingAnimePay.length} Anime payment request(s) await receipt verification and ${expiringAnime} subscription(s) renew within 7 days.`,
       status: "pending",
     });
   }
 
-  // 4. Manga Top-Followed IP Cross-Merchandising Opportunity
+  // 5. Cross-Company Silo & Manga Hit Tie-In Opportunity
   const topManga = engagementFacts
     .filter((e) => e.orgSlug === "manga" && e.followsOrFavorites > 0)
     .sort((a, b) => b.followsOrFavorites - a.followsOrFavorites)[0];
   if (topManga) {
+    const overlap = extra?.crossOrgOverlapCount ?? 0;
     list.push({
       id: "live-manga-merch-synergy",
-      title: `Launch Apparel Drop for Top Manga IP: ${topManga.titleName}`,
+      title: `Bridge Audience Silos via Top Manga IP: ${topManga.titleName}`,
       category: "merchandise_drop",
       targetOrgSlug: "merchandise",
       supportingMetrics: {
         "Series Follows": topManga.followsOrFavorites,
         "Chapters Live": topManga.episodeOrChapterCount,
+        "Cross-Org Overlap": `${overlap} shared buyers`,
       },
-      recommendationText: `"${topManga.titleName}" leads Manga reader engagement with ${topManga.followsOrFavorites} series follows across ${topManga.episodeOrChapterCount} chapters. Prioritize official LOXADA ACM merchandise tie-ins.`,
+      recommendationText: `"${topManga.titleName}" leads Manga engagement (${topManga.followsOrFavorites} follows) while cross-division buyer overlap is ${overlap}. Bundle official LOXADA ACM merch and Anime shorts to convert Manga readers across divisions.`,
       status: "pending",
     });
   }

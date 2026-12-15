@@ -10,11 +10,14 @@ import {
   CardHeader,
   CardTitle,
 } from "@/components/ui/card";
-import { CheckCircle2, Database, GitBranch, Layers, RefreshCw } from "lucide-react";
+import { Input } from "@/components/ui/input";
+import { BRONZE_SCHEMA_REGISTRY } from "@/lib/connectors/bronze";
+import { CheckCircle2, Database, GitBranch, History, Layers, RefreshCw, Search } from "lucide-react";
 import { useRouter } from "next/navigation";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 
 type SchemaView = "galaxy" | "star" | "snowflake" | "scd2";
+type BronzeSchemaKey = "src_manga" | "src_anime" | "src_merch";
 
 export default function WarehousePage() {
   const { snapshot, money } = useWorkspace();
@@ -22,6 +25,69 @@ export default function WarehousePage() {
   const [running, setRunning] = useState(false);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
   const [schemaView, setSchemaView] = useState<SchemaView>("galaxy");
+
+  const [bronzeSchema, setBronzeSchema] = useState<BronzeSchemaKey>("src_merch");
+  const [bronzeTable, setBronzeTable] = useState("products");
+  const [bronzeViewMode, setBronzeViewMode] = useState<"rows" | "history">("rows");
+  const [bronzeRows, setBronzeRows] = useState<Record<string, unknown>[]>([]);
+  const [bronzeLoading, setBronzeLoading] = useState(false);
+  const [bronzeErr, setBronzeErr] = useState<string | null>(null);
+  const [bronzeSearch, setBronzeSearch] = useState("");
+  const [bronzeOffset, setBronzeOffset] = useState(0);
+  const BRONZE_LIMIT = 50;
+
+  const loadBronzePreview = async (
+    s: BronzeSchemaKey,
+    t: string,
+    mode: "rows" | "history",
+    offset = 0,
+    search = "",
+  ) => {
+    setBronzeLoading(true);
+    setBronzeErr(null);
+    try {
+      const params = new URLSearchParams({
+        schema: s,
+        table: t,
+        view: mode,
+        offset: String(offset),
+        limit: String(BRONZE_LIMIT),
+      });
+      if (search.trim()) params.set("search", search.trim());
+      const res = await fetch(`/api/warehouse/mirror?${params.toString()}`);
+      const data = await res.json();
+      if (res.ok && data.ok) {
+        setBronzeRows(Array.isArray(data.rows) ? data.rows : []);
+      } else {
+        setBronzeRows([]);
+        setBronzeErr(data.error || "Unable to read mirrored table.");
+      }
+    } catch {
+      setBronzeRows([]);
+      setBronzeErr("Network error while loading mirrored table.");
+    } finally {
+      setBronzeLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    if (snapshot.dwStats.bronzeMigrated) {
+      void loadBronzePreview(
+        bronzeSchema,
+        bronzeTable,
+        bronzeViewMode,
+        bronzeOffset,
+        bronzeSearch,
+      );
+    }
+  }, [
+    snapshot.dwStats.bronzeMigrated,
+    bronzeSchema,
+    bronzeTable,
+    bronzeViewMode,
+    bronzeOffset,
+    bronzeSearch,
+  ]);
 
   const latestRun = snapshot.etlRuns[0];
   const counts = snapshot.dwStats.tableCounts;
@@ -462,6 +528,215 @@ export default function WarehousePage() {
         </Card>
       </div>
 
+      {/* Bronze Full-Schema Mirror & Append-Only Change History */}
+      <Card>
+        <CardHeader className="flex flex-wrap flex-row items-center justify-between gap-3">
+          <div>
+            <CardTitle className="text-base flex items-center gap-2">
+              <History className="h-4 w-4 text-amber-500" />
+              3-Department Full Schema Mirror &amp; Change Archive (Bronze Layer)
+            </CardTitle>
+            <CardDescription>
+              Replicates all 63 source tables across <code>src_manga</code> (35),{" "}
+              <code>src_anime</code> (9), and <code>src_merch</code> (19), plus
+              append-only version snapshots in <code>dw_raw_change_history</code> (
+              {snapshot.dwStats.bronzeHistoryCount} archived versions).
+            </CardDescription>
+          </div>
+          <div className="flex flex-wrap gap-1.5">
+            {(
+              [
+                ["src_manga", "Manga (35 tables)"],
+                ["src_anime", "Anime (9 tables)"],
+                ["src_merch", "Merch (19 tables)"],
+              ] as [BronzeSchemaKey, string][]
+            ).map(([key, label]) => (
+              <Button
+                key={key}
+                size="sm"
+                variant={bronzeSchema === key ? "default" : "outline"}
+                onClick={() => {
+                  setBronzeSchema(key);
+                  const firstTbl = BRONZE_SCHEMA_REGISTRY[key].tables[0]?.table || "";
+                  setBronzeTable(firstTbl);
+                }}
+              >
+                {label}
+              </Button>
+            ))}
+          </div>
+        </CardHeader>
+        <CardContent className="space-y-4">
+          {!snapshot.dwStats.bronzeMigrated ? (
+            <div className="rounded-md border border-amber-500/40 bg-amber-500/10 p-3 text-xs space-y-1">
+              <div className="font-semibold">
+                Bronze Mirror Migration Pending (`002_bronze_source_mirrors.sql`)
+              </div>
+              <p className="text-muted-foreground">
+                Run <code>supabase/migrations/002_bronze_source_mirrors.sql</code> in
+                Supabase SQL Editor, then click <strong>Run Full ETL Sync</strong> to
+                populate all 63 mirrored tables and historical change logs.
+              </p>
+            </div>
+          ) : (
+            <>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap gap-1.5">
+                  {BRONZE_SCHEMA_REGISTRY[bronzeSchema].tables.map((t) => {
+                    const stat = snapshot.dwStats.bronzeTables.find(
+                      (b) =>
+                        b.sourceSchema === bronzeSchema && b.tableName === t.table,
+                    );
+                    const count = stat?.rowCount ?? 0;
+                    return (
+                      <Button
+                        key={t.table}
+                        size="sm"
+                        variant={bronzeTable === t.table ? "default" : "outline"}
+                        className="h-7 px-2.5 text-[11px] font-mono gap-1.5"
+                        onClick={() => {
+                          setBronzeOffset(0);
+                          setBronzeTable(t.table);
+                        }}
+                      >
+                        <span>{t.table}</span>
+                        <span className="opacity-75">({count})</span>
+                      </Button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-2 border-t pt-3">
+                <div className="text-xs font-mono font-semibold">
+                  {bronzeSchema}.{bronzeTable}
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <div className="relative w-56">
+                    <Search className="h-3.5 w-3.5 absolute left-2.5 top-2.5 text-muted-foreground" />
+                    <Input
+                      value={bronzeSearch}
+                      onChange={(e) => {
+                        setBronzeOffset(0);
+                        setBronzeSearch(e.target.value);
+                      }}
+                      placeholder={
+                        bronzeViewMode === "history"
+                          ? "Search record_pk..."
+                          : "Filter mirrored rows..."
+                      }
+                      className="h-8 pl-8 text-xs"
+                    />
+                  </div>
+                  <Button
+                    size="sm"
+                    variant={bronzeViewMode === "rows" ? "default" : "outline"}
+                    onClick={() => {
+                      setBronzeOffset(0);
+                      setBronzeViewMode("rows");
+                    }}
+                  >
+                    Current Mirrored Rows
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant={bronzeViewMode === "history" ? "default" : "outline"}
+                    onClick={() => {
+                      setBronzeOffset(0);
+                      setBronzeViewMode("history");
+                    }}
+                  >
+                    Historical Change Archive
+                  </Button>
+                </div>
+              </div>
+
+              {bronzeErr && (
+                <div className="rounded-md border border-destructive/40 bg-destructive/10 p-2.5 text-xs text-destructive">
+                  {bronzeErr}
+                </div>
+              )}
+
+              {bronzeLoading ? (
+                <p className="text-xs text-muted-foreground">Loading mirrored records...</p>
+              ) : bronzeRows.length === 0 ? (
+                <p className="text-xs text-muted-foreground">
+                  No mirrored rows stored for {bronzeSchema}.{bronzeTable} yet. Click{" "}
+                  <strong>Run Full ETL Sync</strong> above to populate.
+                </p>
+              ) : (
+                <>
+                <div className="overflow-x-auto max-h-80 border rounded-md">
+                  <table className="w-full text-[11px]">
+                    <thead className="bg-muted/50 sticky top-0">
+                      <tr className="border-b text-left text-muted-foreground">
+                        {Object.keys(bronzeRows[0]).map((col) => (
+                          <th key={col} className="py-2 px-2.5 font-mono whitespace-nowrap">
+                            {col}
+                          </th>
+                        ))}
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {bronzeRows.map((row, idx) => (
+                        <tr key={idx} className="border-b last:border-0">
+                          {Object.keys(bronzeRows[0]).map((col) => {
+                            const val = row[col];
+                            const text =
+                              val === null || val === undefined
+                                ? "—"
+                                : typeof val === "object"
+                                  ? JSON.stringify(val)
+                                  : String(val);
+                            return (
+                              <td
+                                key={col}
+                                className="py-1.5 px-2.5 font-mono max-w-[260px] truncate"
+                                title={text}
+                              >
+                                {text}
+                              </td>
+                            );
+                          })}
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+                <div className="flex items-center justify-between pt-2 text-xs text-muted-foreground">
+                  <span>
+                    Showing rows {bronzeOffset + 1} – {bronzeOffset + bronzeRows.length}
+                  </span>
+                  <div className="flex gap-1.5">
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      className="h-7 text-xs"
+                      disabled={bronzeOffset === 0 || bronzeLoading}
+                      onClick={() =>
+                        setBronzeOffset((o) => Math.max(0, o - BRONZE_LIMIT))
+                      }
+                    >
+                      Previous
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      className="h-7 text-xs"
+                      disabled={bronzeRows.length < BRONZE_LIMIT || bronzeLoading}
+                      onClick={() => setBronzeOffset((o) => o + BRONZE_LIMIT)}
+                    >
+                      Next
+                    </Button>
+                  </div>
+                </div>
+                </>
+              )}
+            </>
+          )}
+        </CardContent>
+      </Card>
+
       {/* SQL Migration Guide */}
       <Card id="setup">
         <CardHeader>
@@ -475,17 +750,19 @@ export default function WarehousePage() {
             {snapshot.schemaMigrated ? "Active & Migrated" : "Pending Setup"}
           </CardTitle>
           <CardDescription>
-            File path: <code>supabase/migrations/001_loxada_superadmin_dw.sql</code>
+            Files: <code>supabase/migrations/001_loxada_superadmin_dw.sql</code> &amp;{" "}
+            <code>supabase/migrations/002_bronze_source_mirrors.sql</code>
           </CardDescription>
         </CardHeader>
         <CardContent className="text-xs text-muted-foreground space-y-2">
           <p>
-            To initialize or update the Central DW &amp; Control Plane tables in
-            your Superadmin Supabase project (
+            To initialize or update the Central DW, Bronze 3-schema mirrors, and
+            append-only change archive in your Superadmin Supabase project (
             <code>fvpnysacmpcuakzricml.supabase.co</code>), open{" "}
-            <strong>Supabase Dashboard → SQL Editor</strong>, paste the contents
-            of <code>supabase/migrations/001_loxada_superadmin_dw.sql</code>, and
-            click <strong>Run</strong>.
+            <strong>Supabase Dashboard → SQL Editor</strong>, run{" "}
+            <code>001_loxada_superadmin_dw.sql</code> and{" "}
+            <code>002_bronze_source_mirrors.sql</code>, and click{" "}
+            <strong>Run Full ETL Sync</strong>.
           </p>
         </CardContent>
       </Card>

@@ -194,6 +194,12 @@ export function ForecastLineChartSvg({
         {points.map((p, i) => {
           const x = xPos(i);
           const y = yPos(p.actualUsd ?? p.projectedUsd);
+          const step = points.length > 10 ? 3 : points.length > 6 ? 2 : 1;
+          const showLabel =
+            i === 0 ||
+            i === points.length - 1 ||
+            p.actualUsd === null ||
+            i % step === 0;
           return (
             <g key={p.period}>
               <circle
@@ -204,17 +210,19 @@ export function ForecastLineChartSvg({
                   p.actualUsd !== null ? "fill-emerald-500" : "fill-indigo-400"
                 }
               />
-              <text
-                x={x}
-                y={height - 10}
-                textAnchor="middle"
-                className="fill-muted-foreground text-[9px]"
-              >
-                {p.period.replace(" (Proj)", "*")}
-              </text>
+              {showLabel && (
+                <text
+                  x={x}
+                  y={height - 10}
+                  textAnchor="middle"
+                  className="fill-muted-foreground text-[9px]"
+                >
+                  {p.period.replace(" (Proj)", "*")}
+                </text>
+              )}
               {(i === 0 ||
                 i === points.length - 1 ||
-                p.actualUsd === null) && (
+                (p.actualUsd === null && i === points.length - 1)) && (
                 <text
                   x={x}
                   y={y - 8}
@@ -340,6 +348,264 @@ export function StackedShareBar({
           );
         })}
       </div>
+    </div>
+  );
+}
+
+const PIE_HEX_PALETTE = [
+  "#6366f1",
+  "#10b981",
+  "#f59e0b",
+  "#06b6d4",
+  "#ec4899",
+  "#64748b",
+];
+
+export function DonutPieChartSvg({
+  slices,
+  centerLabel,
+  centerValue,
+  valueFormatter,
+}: {
+  slices: { label: string; value: number; sharePct: number }[];
+  centerLabel: string;
+  centerValue: string;
+  valueFormatter: (v: number) => string;
+}) {
+  const total = slices.reduce((s, x) => s + Math.max(0, x.value), 0);
+  if (total <= 0 || slices.length === 0) {
+    return (
+      <div className="h-44 flex items-center justify-center rounded-md border border-dashed text-xs text-muted-foreground">
+        No sales breakdown data yet.
+      </div>
+    );
+  }
+
+  const r = 56;
+  const cx = 76;
+  const cy = 76;
+  const circ = 2 * Math.PI * r;
+  let cumPct = 0;
+
+  return (
+    <div className="flex flex-col sm:flex-row items-center gap-4">
+      <svg viewBox="0 0 152 152" className="w-36 h-36 shrink-0" role="img" aria-label="Revenue share pie chart">
+        {slices.map((sl, idx) => {
+          const pct = Math.max(0, sl.value) / total;
+          const dash = pct * circ;
+          const offset = -cumPct * circ;
+          cumPct += pct;
+          const stroke = PIE_HEX_PALETTE[idx % PIE_HEX_PALETTE.length];
+          return (
+            <circle
+              key={sl.label}
+              cx={cx}
+              cy={cy}
+              r={r}
+              fill="transparent"
+              stroke={stroke}
+              strokeWidth={22}
+              strokeDasharray={`${dash} ${circ - dash}`}
+              strokeDashoffset={offset}
+              transform={`rotate(-90 ${cx} ${cy})`}
+            >
+              <title>
+                {sl.label}: {valueFormatter(sl.value)} ({sl.sharePct}%)
+              </title>
+            </circle>
+          );
+        })}
+        <text
+          x={cx}
+          y={cy - 4}
+          textAnchor="middle"
+          className="fill-muted-foreground text-[9px]"
+        >
+          {centerLabel}
+        </text>
+        <text
+          x={cx}
+          y={cy + 11}
+          textAnchor="middle"
+          className="fill-foreground text-[11px] font-bold"
+        >
+          {centerValue}
+        </text>
+      </svg>
+
+      <div className="flex-1 w-full space-y-1.5 text-xs">
+        {slices.map((sl, idx) => (
+          <div
+            key={sl.label}
+            className="flex items-center justify-between gap-2"
+          >
+            <div className="flex items-center gap-2 min-w-0">
+              <span
+                className="h-2.5 w-2.5 rounded-sm shrink-0"
+                style={{
+                  backgroundColor:
+                    PIE_HEX_PALETTE[idx % PIE_HEX_PALETTE.length],
+                }}
+              />
+              <span className="truncate font-medium" title={sl.label}>
+                {sl.label}
+              </span>
+            </div>
+            <div className="shrink-0 font-mono text-[11px] text-muted-foreground">
+              <strong className="text-foreground">{sl.sharePct}%</strong> •{" "}
+              {valueFormatter(sl.value)}
+            </div>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+export function WaterfallBridgeSvg({
+  steps,
+  valueFormatter,
+}: {
+  steps: {
+    label: string;
+    amount: number;
+    kind: "start" | "minus" | "end";
+  }[];
+  valueFormatter: (v: number) => string;
+}) {
+  if (steps.length === 0) return null;
+  const maxVal = Math.max(...steps.map((s) => Math.abs(s.amount)), 1);
+
+  return (
+    <div className="space-y-2.5 text-xs">
+      {steps.map((st) => {
+        const pct = Math.max(3, Math.round((Math.abs(st.amount) / maxVal) * 100));
+        const barColor =
+          st.kind === "start"
+            ? "bg-indigo-500"
+            : st.kind === "minus"
+              ? "bg-rose-500/80"
+              : st.amount >= 0
+                ? "bg-emerald-500"
+                : "bg-rose-600";
+        return (
+          <div key={st.label} className="space-y-1">
+            <div className="flex items-center justify-between gap-2">
+              <span className="font-medium">{st.label}</span>
+              <span
+                className={`font-mono font-semibold ${
+                  st.kind === "minus"
+                    ? "text-rose-600 dark:text-rose-400"
+                    : st.kind === "end"
+                      ? "text-emerald-600 dark:text-emerald-400"
+                      : ""
+                }`}
+              >
+                {st.kind === "minus" ? "−" : ""}
+                {valueFormatter(Math.abs(st.amount))}
+              </span>
+            </div>
+            <div className="h-2 w-full rounded-full bg-muted overflow-hidden">
+              <div
+                className={`h-full rounded-full ${barColor}`}
+                style={{ width: `${pct}%` }}
+              />
+            </div>
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
+export function TrajectoryLineChartSvg({
+  points,
+  unitSuffix = "%",
+  strokeClass = "stroke-indigo-500",
+}: {
+  points: { label: string; value: number }[];
+  unitSuffix?: string;
+  strokeClass?: string;
+}) {
+  if (points.length === 0) {
+    return (
+      <div className="h-44 flex items-center justify-center rounded-md border border-dashed text-xs text-muted-foreground">
+        No monthly trajectory available yet.
+      </div>
+    );
+  }
+  const width = 520;
+  const height = 185;
+  const padL = 24;
+  const padR = 24;
+  const padT = 18;
+  const padB = 30;
+  const minVal = Math.min(...points.map((p) => p.value), 0);
+  const maxVal = Math.max(...points.map((p) => p.value), 100);
+  const span = Math.max(maxVal - minVal, 1);
+
+  const xPos = (i: number) =>
+    padL + (i / Math.max(points.length - 1, 1)) * (width - padL - padR);
+  const yPos = (v: number) =>
+    height - padB - ((v - minVal) / span) * (height - padT - padB);
+  const coords = points.map((p, i) => `${xPos(i)},${yPos(p.value)}`).join(" ");
+  const step = points.length > 8 ? 3 : points.length > 5 ? 2 : 1;
+
+  return (
+    <div className="w-full overflow-x-auto">
+      <svg viewBox={`0 0 ${width} ${height}`} className="w-full h-48 min-w-[320px]">
+        {[0, 0.5, 1].map((r) => {
+          const y = height - padB - r * (height - padT - padB);
+          return (
+            <line
+              key={r}
+              x1={padL}
+              x2={width - padR}
+              y1={y}
+              y2={y}
+              className="stroke-border"
+              strokeDasharray="3 3"
+              strokeWidth={1}
+            />
+          );
+        })}
+        <polyline fill="none" strokeWidth={2.5} className={strokeClass} points={coords} />
+        {points.map((p, i) => {
+          const x = xPos(i);
+          const y = yPos(p.value);
+          const showLabel = i === 0 || i === points.length - 1 || i % step === 0;
+          return (
+            <g key={p.label}>
+              <circle cx={x} cy={y} r={3.5} className="fill-indigo-500" />
+              {showLabel && (
+                <text
+                  x={x}
+                  y={height - 8}
+                  textAnchor="middle"
+                  className="fill-muted-foreground text-[9px]"
+                >
+                  {p.label}
+                </text>
+              )}
+              {(i === 0 || i === points.length - 1) && (
+                <text
+                  x={x}
+                  y={y - 7}
+                  textAnchor="middle"
+                  className="fill-foreground text-[9px] font-semibold"
+                >
+                  {p.value}
+                  {unitSuffix}
+                </text>
+              )}
+              <title>
+                {p.label}: {p.value}
+                {unitSuffix}
+              </title>
+            </g>
+          );
+        })}
+      </svg>
     </div>
   );
 }

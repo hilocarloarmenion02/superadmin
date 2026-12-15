@@ -12,9 +12,20 @@ import {
 } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { AlertTriangle, Boxes, Search, SlidersHorizontal, X } from "lucide-react";
+import {
+  AlertTriangle,
+  Boxes,
+  History,
+  Search,
+  SlidersHorizontal,
+  Timer,
+  Truck,
+  X,
+} from "lucide-react";
 import { useRouter } from "next/navigation";
 import { useMemo, useState } from "react";
+
+type InventoryTab = "stock" | "runway" | "movements" | "pos";
 
 interface AdjustTarget {
   targetType: "product" | "variant";
@@ -30,8 +41,10 @@ export default function InventoryPage() {
   const router = useRouter();
   const [search, setSearch] = useState("");
   const [lowStockOnly, setLowStockOnly] = useState(false);
+  const [activeTab, setActiveTab] = useState<InventoryTab>("stock");
   const [visibleProducts, setVisibleProducts] = useState(100);
   const [visibleVariants, setVisibleVariants] = useState(50);
+  const [visibleMovements, setVisibleMovements] = useState(50);
   const [adjusting, setAdjusting] = useState<AdjustTarget | null>(null);
   const [newStockQty, setNewStockQty] = useState("0");
   const [reason, setReason] = useState("Restock audit adjustment");
@@ -86,6 +99,19 @@ export default function InventoryPage() {
   const lowCount = physicalProducts.filter(
     (p) => p.reorderThreshold > 0 && p.stockQty <= p.reorderThreshold,
   ).length;
+  const supply = snapshot.intelligence?.supplyHealth;
+  const filteredMovements = useMemo(() => {
+    const q = search.toLowerCase().trim();
+    return (snapshot.ops?.inventoryMovements ?? []).filter((m) => {
+      if (!q) return true;
+      return (
+        m.itemName.toLowerCase().includes(q) ||
+        m.movementType.toLowerCase().includes(q) ||
+        m.reason.toLowerCase().includes(q) ||
+        m.orgSlug.toLowerCase().includes(q)
+      );
+    });
+  }, [snapshot.ops?.inventoryMovements, search]);
 
   const handleAdjust = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -165,6 +191,253 @@ export default function InventoryPage() {
           </CardContent>
         </Card>
       </div>
+
+      {supply && (
+        <div className="rounded-lg border bg-card px-4 py-3 text-xs flex flex-wrap items-center justify-between gap-2">
+          <span>
+            <strong>Variant Tracking Coverage:</strong>{" "}
+            {supply.trackedVariantProducts.toLocaleString()} of{" "}
+            {supply.totalMerchProducts.toLocaleString()} Merchandise products have
+            size-level `product_variants` ({supply.zeroStockVariants} variants at 0
+            stock) •{" "}
+            <strong>
+              {supply.activePoSuppliers}/{supply.totalRegisteredSuppliers}
+            </strong>{" "}
+            registered suppliers active in PO history (
+            {(supply.avgSupplierLeadDays ?? 0).toFixed(1)}d avg lead time).
+          </span>
+          <div className="flex flex-wrap gap-1.5">
+            {(
+              [
+                ["stock", "Stock & Variants"],
+                ["runway", `Stockout Runway (${snapshot.intelligence?.stockoutRunway.length ?? 0})`],
+                ["movements", `Movements (${snapshot.ops?.inventoryMovements.length ?? 0})`],
+                ["pos", `Supplier POs (${snapshot.ops?.supplierPos.length ?? 0})`],
+              ] as [InventoryTab, string][]
+            ).map(([id, label]) => (
+              <Button
+                key={id}
+                size="sm"
+                variant={activeTab === id ? "default" : "outline"}
+                onClick={() => setActiveTab(id)}
+                className="h-7 text-xs"
+              >
+                {label}
+              </Button>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {activeTab === "runway" && (
+        <Card>
+          <CardHeader>
+            <CardTitle className="text-base flex items-center gap-2">
+              <Timer className="h-4 w-4 text-amber-500" />
+              Days-to-Stockout Runway
+            </CardTitle>
+            <CardDescription>
+              Estimated days remaining based on trailing unit sales velocity across
+              tracked physical inventory
+            </CardDescription>
+          </CardHeader>
+          <CardContent>
+            {(snapshot.intelligence?.stockoutRunway ?? []).length > 0 ? (
+              <div className="overflow-x-auto">
+                <table className="w-full text-xs">
+                  <thead>
+                    <tr className="border-b text-left text-muted-foreground">
+                      <th className="py-2 pr-3">SKU</th>
+                      <th className="py-2 pr-3">Product</th>
+                      <th className="py-2 pr-3">Size / Format</th>
+                      <th className="py-2 pr-3">Stock</th>
+                      <th className="py-2 pr-3">Avg Daily Units</th>
+                      <th className="py-2 text-right">Est. Runway</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {(snapshot.intelligence?.stockoutRunway ?? []).map((row) => (
+                      <tr key={row.sku} className="border-b last:border-0">
+                        <td className="py-2 pr-3 font-mono">{row.sku}</td>
+                        <td className="py-2 pr-3 font-medium">
+                          {row.productName}
+                        </td>
+                        <td className="py-2 pr-3">{row.sizeOrFormat}</td>
+                        <td className="py-2 pr-3 font-mono">{row.stock}</td>
+                        <td className="py-2 pr-3 font-mono">
+                          {row.avgDailyUnits.toFixed(2)}/d
+                        </td>
+                        <td className="py-2 text-right">
+                          <Badge
+                            variant={
+                              row.estDaysLeft <= 14 ? "destructive" : "secondary"
+                            }
+                            className="font-mono text-[10px]"
+                          >
+                            {row.estDaysLeft}d left
+                          </Badge>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            ) : (
+              <p className="text-xs text-muted-foreground py-6 text-center">
+                No fast-depleting SKUs below 90-day runway.
+              </p>
+            )}
+          </CardContent>
+        </Card>
+      )}
+
+      {activeTab === "movements" && (
+        <Card>
+          <CardHeader>
+            <CardTitle className="text-base flex items-center gap-2">
+              <History className="h-4 w-4 text-indigo-500" />
+              Inventory Movement Ledger ({filteredMovements.length.toLocaleString()})
+            </CardTitle>
+            <CardDescription>
+              Historical receipts, sales deductions, adjustments, and transfers from
+              Manga &amp; Merchandise Bronze mirrors
+            </CardDescription>
+          </CardHeader>
+          <CardContent className="space-y-4">
+            <div className="relative max-w-md">
+              <Search className="h-4 w-4 absolute left-3 top-2.5 text-muted-foreground" />
+              <Input
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder="Filter movements by item, type, reason, or org..."
+                className="pl-9"
+              />
+            </div>
+            <div className="overflow-x-auto">
+              <table className="w-full text-xs">
+                <thead>
+                  <tr className="border-b text-left text-muted-foreground">
+                    <th className="py-2 pr-3">Date</th>
+                    <th className="py-2 pr-3">Org</th>
+                    <th className="py-2 pr-3">Item / Variant</th>
+                    <th className="py-2 pr-3">Type</th>
+                    <th className="py-2 pr-3">Change</th>
+                    <th className="py-2">Reason</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {filteredMovements.slice(0, visibleMovements).map((m) => (
+                    <tr key={m.id} className="border-b last:border-0">
+                      <td className="py-2 pr-3 font-mono text-muted-foreground">
+                        {m.createdAt.slice(0, 10)}
+                      </td>
+                      <td className="py-2 pr-3 capitalize">{m.orgSlug}</td>
+                      <td className="py-2 pr-3 font-medium">{m.itemName}</td>
+                      <td className="py-2 pr-3">
+                        <Badge variant="outline" className="text-[10px]">
+                          {m.movementType}
+                        </Badge>
+                      </td>
+                      <td
+                        className={`py-2 pr-3 font-mono font-semibold ${
+                          m.quantityChange >= 0
+                            ? "text-emerald-600 dark:text-emerald-400"
+                            : "text-rose-600 dark:text-rose-400"
+                        }`}
+                      >
+                        {m.quantityChange >= 0
+                          ? `+${m.quantityChange}`
+                          : m.quantityChange}
+                      </td>
+                      <td className="py-2 text-muted-foreground">{m.reason}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+            {filteredMovements.length > visibleMovements && (
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={() => setVisibleMovements((v) => v + 50)}
+              >
+                Show 50 more
+              </Button>
+            )}
+          </CardContent>
+        </Card>
+      )}
+
+      {activeTab === "pos" && (
+        <Card>
+          <CardHeader>
+            <CardTitle className="text-base flex items-center gap-2">
+              <Truck className="h-4 w-4 text-emerald-500" />
+              Supplier Purchase Orders &amp; Lead Times (
+              {snapshot.ops?.supplierPos.length ?? 0})
+            </CardTitle>
+            <CardDescription>
+              Actual PO receipts, supplier concentration, lead time days, and
+              on-time SLA tracking
+            </CardDescription>
+          </CardHeader>
+          <CardContent>
+            <div className="overflow-x-auto">
+              <table className="w-full text-xs">
+                <thead>
+                  <tr className="border-b text-left text-muted-foreground">
+                    <th className="py-2 pr-3">PO Number</th>
+                    <th className="py-2 pr-3">Supplier</th>
+                    <th className="py-2 pr-3">Ordered</th>
+                    <th className="py-2 pr-3">Received</th>
+                    <th className="py-2 pr-3">Lead Days</th>
+                    <th className="py-2 pr-3">Status</th>
+                    <th className="py-2 text-right">PO Cost</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {(snapshot.ops?.supplierPos ?? []).map((po) => (
+                    <tr key={po.id} className="border-b last:border-0">
+                      <td className="py-2 pr-3 font-mono font-medium">
+                        {po.poNumber}
+                      </td>
+                      <td className="py-2 pr-3">{po.supplierName}</td>
+                      <td className="py-2 pr-3 font-mono text-muted-foreground">
+                        {po.orderedAt.slice(0, 10)}
+                      </td>
+                      <td className="py-2 pr-3 font-mono text-muted-foreground">
+                        {po.receivedAt ? po.receivedAt.slice(0, 10) : "Pending"}
+                      </td>
+                      <td className="py-2 pr-3 font-mono">
+                        {po.leadDays !== null ? `${po.leadDays.toFixed(1)}d` : "—"}
+                        {po.isLate && (
+                          <Badge
+                            variant="destructive"
+                            className="ml-1.5 text-[10px]"
+                          >
+                            Late
+                          </Badge>
+                        )}
+                      </td>
+                      <td className="py-2 pr-3">
+                        <Badge variant="outline" className="text-[10px]">
+                          {po.status}
+                        </Badge>
+                      </td>
+                      <td className="py-2 text-right font-mono font-semibold">
+                        {money(po.totalCostUsd)}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </CardContent>
+        </Card>
+      )}
+
+      {activeTab === "stock" && (
+        <>
 
       <Card>
         <CardHeader className="pb-3">
@@ -380,6 +653,8 @@ export default function InventoryPage() {
           )}
         </CardContent>
       </Card>
+        </>
+      )}
 
       {adjusting && (
         <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">

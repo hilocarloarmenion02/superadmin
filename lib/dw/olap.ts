@@ -92,7 +92,12 @@ export function filterTransactionsByTimeframe(
   anchorMs = Date.now(),
 ): UnifiedTransaction[] {
   const bounds = getTimeframeBounds(timeframe, anchorMs);
-  if (!bounds) return transactions;
+  if (!bounds) {
+    return transactions.filter((tx) => {
+      const ms = new Date(tx.txDate).getTime();
+      return !Number.isFinite(ms) || ms <= anchorMs;
+    });
+  }
   return transactions.filter((tx) => {
     const ms = new Date(tx.txDate).getTime();
     return Number.isFinite(ms) && ms >= bounds.startMs && ms <= anchorMs;

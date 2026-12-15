@@ -1,3 +1,4 @@
+import { fetchSupabaseRestAll } from "@/lib/connectors/rest";
 import {
   EngagementFactRecord,
   EtlQualityLog,
@@ -83,38 +84,6 @@ export interface AnimeExtractionResult {
   error?: string;
 }
 
-async function fetchSupabaseRest<T>(
-  baseUrl: string,
-  apiKey: string,
-  path: string,
-): Promise<{ ok: boolean; status: number; data: T[] | null; error?: string }> {
-  try {
-    const cleanBase = baseUrl.replace(/\/+$/, "");
-    const res = await fetch(`${cleanBase}/rest/v1/${path}`, {
-      headers: {
-        apikey: apiKey,
-        Authorization: `Bearer ${apiKey}`,
-        Accept: "application/json",
-      },
-      cache: "no-store",
-    });
-
-    if (!res.ok) {
-      const text = await res.text();
-      return { ok: false, status: res.status, data: null, error: text };
-    }
-    const json = (await res.json()) as T[];
-    return { ok: true, status: res.status, data: json };
-  } catch (err) {
-    return {
-      ok: false,
-      status: 0,
-      data: null,
-      error: err instanceof Error ? err.message : "Network error",
-    };
-  }
-}
-
 export async function extractAnimeLive(
   supabaseUrl?: string | null,
   apiKey?: string | null,
@@ -155,25 +124,25 @@ export async function extractAnimeLive(
   }
 
   const [animeRes, episodesRes, genresRes, animeGenresRes] = await Promise.all([
-    fetchSupabaseRest<AnimeTitleRow>(
+    fetchSupabaseRestAll<AnimeTitleRow>(
       url,
       key,
-      "anime?select=id,title,slug,synopsis,poster_url,banner_url,release_year,rating,featured,created_at,api_id&order=id.asc&limit=200",
+      "anime?select=id,title,slug,synopsis,poster_url,banner_url,release_year,rating,featured,created_at,api_id&order=id.asc",
     ),
-    fetchSupabaseRest<AnimeEpisodeRow>(
+    fetchSupabaseRestAll<AnimeEpisodeRow>(
       url,
       key,
-      "episodes?select=id,anime_id,episode_number,title,video_url,created_at&order=id.asc&limit=500",
+      "episodes?select=id,anime_id,episode_number,title,video_url,created_at&order=id.asc",
     ),
-    fetchSupabaseRest<AnimeGenreRow>(
+    fetchSupabaseRestAll<AnimeGenreRow>(
       url,
       key,
-      "genres?select=id,name&order=id.asc&limit=100",
+      "genres?select=id,name&order=id.asc",
     ),
-    fetchSupabaseRest<AnimeGenreJoinRow>(
+    fetchSupabaseRestAll<AnimeGenreJoinRow>(
       url,
       key,
-      "anime_genres?select=anime_id,genre_id&limit=500",
+      "anime_genres?select=anime_id,genre_id&order=anime_id.asc,genre_id.asc",
     ),
   ]);
 
@@ -323,20 +292,20 @@ export async function extractAnimeLive(
 
   // Probe user-scoped / RLS-guarded tables (subscriptions, payment_requests, favorites)
   const [subsRes, payReqRes, favsRes] = await Promise.all([
-    fetchSupabaseRest<AnimeSubscriptionRow>(
+    fetchSupabaseRestAll<AnimeSubscriptionRow>(
       url,
       key,
-      "subscriptions?select=id,user_id,plan,status,expires_at,created_at&limit=200",
+      "subscriptions?select=id,user_id,plan,status,expires_at,created_at&order=id.asc",
     ),
-    fetchSupabaseRest<AnimePaymentRequestRow>(
+    fetchSupabaseRestAll<AnimePaymentRequestRow>(
       url,
       key,
-      "payment_requests?select=id,user_id,plan,amount,payment_method,reference_number,status,created_at&order=created_at.desc&limit=200",
+      "payment_requests?select=id,user_id,plan,amount,payment_method,reference_number,status,created_at&order=created_at.desc",
     ),
-    fetchSupabaseRest<AnimeFavoriteRow>(
+    fetchSupabaseRestAll<AnimeFavoriteRow>(
       url,
       key,
-      "favorites?select=user_id,anime_id,created_at&limit=500",
+      "favorites?select=user_id,anime_id,created_at&order=user_id.asc,anime_id.asc",
     ),
   ]);
 

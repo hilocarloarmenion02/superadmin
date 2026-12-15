@@ -101,15 +101,41 @@ export function AdminShell({
   );
   const [mobileOpen, setMobileOpen] = useState(false);
   const [etlRunning, setEtlRunning] = useState(false);
+  const [modeSwitching, setModeSwitching] = useState(false);
   const [etlToast, setEtlToast] = useState<string | null>(null);
   const [notifOpen, setNotifOpen] = useState(false);
 
-  const lowStockCount = snapshot.products.filter(
-    (p) => p.stockQty <= p.reorderThreshold && p.reorderThreshold > 0,
+  const handleToggleDataMode = async (mode: "warehouse" | "live") => {
+    if (mode === snapshot.intelligence.dataMode || modeSwitching) return;
+    setModeSwitching(true);
+    try {
+      const res = await fetch("/api/data-mode", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ mode }),
+      });
+      if (res.ok) {
+        router.refresh();
+      }
+    } finally {
+      setModeSwitching(false);
+    }
+  };
+
+  const physicalLowStockCount = snapshot.products.filter(
+    (p) =>
+      p.orgSlug !== "anime" &&
+      !p.formatOrSize.toLowerCase().includes("digital") &&
+      p.stockQty <= p.reorderThreshold &&
+      p.reorderThreshold > 0,
   ).length;
+  const zeroStockVariantsCount = snapshot.intelligence.supplyHealth.zeroStockVariants;
   const warningLogs =
     snapshot.etlRuns[0]?.logs.filter((l) => l.severity !== "info") ?? [];
-  const notifCount = lowStockCount + warningLogs.length;
+  const notifCount =
+    zeroStockVariantsCount +
+    (zeroStockVariantsCount === 0 ? physicalLowStockCount : 0) +
+    warningLogs.length;
 
   const handleRunEtl = async () => {
     setEtlRunning(true);
@@ -268,6 +294,36 @@ export function AdminShell({
                 </span>
               )}
 
+              {snapshot.intelligence.dwAvailable && (
+                <div
+                  className="hidden md:flex items-center rounded-md border p-0.5 text-xs"
+                  title="Switch between saved Warehouse Snapshot (fast + full history) and Live Connectors"
+                >
+                  <button
+                    disabled={modeSwitching}
+                    onClick={() => handleToggleDataMode("warehouse")}
+                    className={`px-2 py-1 rounded ${
+                      snapshot.intelligence.dataMode === "warehouse"
+                        ? "bg-indigo-600 text-white font-medium"
+                        : "text-muted-foreground hover:text-foreground"
+                    }`}
+                  >
+                    DW Archive
+                  </button>
+                  <button
+                    disabled={modeSwitching}
+                    onClick={() => handleToggleDataMode("live")}
+                    className={`px-2 py-1 rounded ${
+                      snapshot.intelligence.dataMode === "live"
+                        ? "bg-emerald-600 text-white font-medium"
+                        : "text-muted-foreground hover:text-foreground"
+                    }`}
+                  >
+                    Live Sync
+                  </button>
+                </div>
+              )}
+
               <div className="flex items-center rounded-md border p-0.5 text-xs">
                 <button
                   onClick={() => setCurrency("PHP")}
@@ -297,12 +353,13 @@ export function AdminShell({
                 onClick={handleRunEtl}
                 disabled={etlRunning}
                 className="gap-1.5 text-xs"
+                title="Extract all 3 department databases into Bronze mirrors, History archive, and DW tables"
               >
                 <RefreshCw
                   className={`h-3.5 w-3.5 ${etlRunning ? "animate-spin" : ""}`}
                 />
                 <span className="hidden sm:inline">
-                  {etlRunning ? "Refreshing..." : "Refresh Data"}
+                  {etlRunning ? "Syncing..." : "Sync Warehouse"}
                 </span>
               </Button>
 
@@ -333,14 +390,14 @@ export function AdminShell({
                       </button>
                     </div>
                     <div className="text-xs text-muted-foreground space-y-1.5 max-h-60 overflow-y-auto">
-                      {lowStockCount > 0 && (
+                      {(zeroStockVariantsCount > 0 || physicalLowStockCount > 0) && (
                         <Link
                           href="/inventory"
                           onClick={() => setNotifOpen(false)}
                           className="block rounded border p-2 hover:bg-accent"
                         >
                           <div className="font-medium text-amber-600 dark:text-amber-400">
-                            {lowStockCount} items running low on stock
+                            {zeroStockVariantsCount} out-of-stock variants • {physicalLowStockCount} low physical items
                           </div>
                           <div>Review Inventory →</div>
                         </Link>

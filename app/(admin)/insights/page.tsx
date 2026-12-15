@@ -1,7 +1,7 @@
 "use client";
 
 import { useWorkspace } from "@/components/loxada/admin-shell";
-import { BarChartSvg, ForecastLineChartSvg } from "@/components/loxada/charts";
+import { ForecastLineChartSvg } from "@/components/loxada/charts";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -11,46 +11,78 @@ import {
   CardHeader,
   CardTitle,
 } from "@/components/ui/card";
-import { computeRfmClusters } from "@/lib/dw/mining";
+import {
+  computeAssociationRules,
+  computeRfmClusters,
+  computeSalesForecast,
+} from "@/lib/dw/mining";
 import { PrescriptiveDecision } from "@/lib/types";
-import { Check, Sparkles, X } from "lucide-react";
+import {
+  AlertTriangle,
+  CheckCircle2,
+  History,
+  Layers,
+  Sparkles,
+  TrendingUp,
+  Users,
+  XCircle,
+} from "lucide-react";
 import { useRouter } from "next/navigation";
-import { useState } from "react";
+import { useMemo, useState } from "react";
 
 export default function InsightsPage() {
   const { snapshot, money } = useWorkspace();
   const router = useRouter();
   const [busyId, setBusyId] = useState<string | null>(null);
-  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [statusMessage, setStatusMessage] = useState<string | null>(null);
 
-  const clusters = computeRfmClusters(snapshot.customers);
+  const intel = snapshot.intelligence;
+
+  const rfmSegments = useMemo(
+    () => computeRfmClusters(snapshot.customers),
+    [snapshot.customers],
+  );
+
+  const basketRules = useMemo(
+    () => computeAssociationRules(snapshot.transactions),
+    [snapshot.transactions],
+  );
+
+  const forecastPoints = useMemo(
+    () =>
+      computeSalesForecast(snapshot.transactions, snapshot.subscriptionFacts),
+    [snapshot.transactions, snapshot.subscriptionFacts],
+  );
 
   const handleDecision = async (
-    dec: PrescriptiveDecision,
+    decision: PrescriptiveDecision,
     status: "approved" | "dismissed",
   ) => {
-    setBusyId(dec.id);
-    setErrorMsg(null);
+    setBusyId(decision.id);
+    setStatusMessage(null);
     try {
       const res = await fetch("/api/decisions", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          id: dec.id,
-          title: dec.title,
-          category: dec.category,
-          targetOrgSlug: dec.targetOrgSlug,
-          recommendationText: dec.recommendationText,
-          supportingMetrics: dec.supportingMetrics,
+          id: decision.id,
+          title: decision.title,
+          category: decision.category,
+          targetOrgSlug: decision.targetOrgSlug,
+          recommendationText: decision.recommendationText,
+          supportingMetrics: decision.supportingMetrics,
           status,
         }),
       });
-      if (!res.ok) {
-        const data = await res.json().catch(() => ({}));
-        setErrorMsg(data.error || "Failed to save decision status.");
-        return;
+      if (res.ok) {
+        setStatusMessage(
+          `Saved "${decision.title}" as ${status.toUpperCase()}.`,
+        );
+        router.refresh();
+      } else {
+        const err = await res.json().catch(() => ({}));
+        setStatusMessage(err.error || "Failed to update recommendation.");
       }
-      router.refresh();
     } finally {
       setBusyId(null);
     }
@@ -60,228 +92,377 @@ export default function InsightsPage() {
     <div className="space-y-6">
       <div>
         <h1 className="text-2xl font-bold tracking-tight">
-          Forecasts &amp; Insights
+          Executive Intelligence, Forecasts &amp; Recommendations
         </h1>
         <p className="text-sm text-muted-foreground">
-          Customer value segments, product bundles, revenue outlook, and live recommended actions.
+          Unites Descriptive cross-org IP coverage, Diagnostic SCD2 price
+          impacts, Predictive OLS &amp; stockout runway, and Prescriptive owner
+          decisions.
         </p>
       </div>
 
-      {errorMsg && (
-        <div className="rounded-lg border border-destructive/40 bg-destructive/10 px-4 py-3 text-sm text-destructive">
-          {errorMsg}
-        </div>
-      )}
-
-      {/* Recommended Actions */}
+      {/* 1. Cross-Company IP Gap Matrix */}
       <Card>
         <CardHeader>
           <CardTitle className="text-base flex items-center gap-2">
-            <Sparkles className="h-4 w-4 text-indigo-500" />
-            Recommended Actions
+            <Layers className="h-4 w-4 text-indigo-500" />
+            Cross-Company Franchise &amp; IP Gap Matrix
           </CardTitle>
           <CardDescription>
-            Automatically detected from live inventory, cancellation, payment, and engagement thresholds. Approvals are saved without mutating department databases automatically.
+            Identifies high-demand Manga IPs lacking official Anime episodes or
+            LOXADA ACM merchandise lines
           </CardDescription>
         </CardHeader>
-        <CardContent className="space-y-3">
-          {snapshot.decisions.length === 0 ? (
-            <p className="text-xs text-muted-foreground">
-              No recommended actions triggered right now.
-            </p>
-          ) : (
-            snapshot.decisions.map((dec) => (
-              <div
-                key={dec.id}
-                className="rounded-lg border p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4"
-              >
-                <div className="space-y-1.5">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span className="font-semibold text-sm">{dec.title}</span>
-                    <Badge variant="outline" className="uppercase text-[10px]">
-                      {dec.targetOrgSlug}
-                    </Badge>
-                    <Badge
-                      variant={
-                        dec.status === "approved"
-                          ? "default"
-                          : dec.status === "pending"
-                            ? "secondary"
-                            : "outline"
-                      }
-                      className="capitalize text-[10px]"
-                    >
-                      {dec.status}
-                    </Badge>
-                  </div>
-                  <p className="text-xs text-muted-foreground">
-                    {dec.recommendationText}
-                  </p>
-                  <div className="flex flex-wrap gap-2 pt-1">
-                    {Object.entries(dec.supportingMetrics).map(([k, v]) => (
-                      <span
-                        key={k}
-                        className="text-[11px] bg-muted px-2 py-0.5 rounded"
-                      >
-                        {k}: <strong>{v}</strong>
+        <CardContent>
+          <div className="overflow-x-auto">
+            <table className="w-full text-xs">
+              <thead>
+                <tr className="border-b text-left text-muted-foreground">
+                  <th className="py-2 pr-3">Franchise / Series</th>
+                  <th className="py-2 pr-3">Manga Follows</th>
+                  <th className="py-2 pr-3">Anime Episodes</th>
+                  <th className="py-2 pr-3">Anime Rating</th>
+                  <th className="py-2 pr-3">Merch Revenue</th>
+                  <th className="py-2">Diagnostic Opportunity</th>
+                </tr>
+              </thead>
+              <tbody>
+                {(intel?.franchiseCoverage ?? []).map((row) => (
+                  <tr key={row.franchise} className="border-b last:border-0">
+                    <td className="py-2.5 pr-3 font-semibold">
+                      {row.franchise}
+                    </td>
+                    <td className="py-2.5 pr-3 font-mono">
+                      {row.mangaFollows.toLocaleString()}
+                    </td>
+                    <td className="py-2.5 pr-3 font-mono">
+                      {row.animeEpisodes.toLocaleString()}
+                    </td>
+                    <td className="py-2.5 pr-3 font-mono">
+                      {row.animeRating > 0
+                        ? `${row.animeRating.toFixed(1)}/10`
+                        : "—"}
+                    </td>
+                    <td className="py-2.5 pr-3 font-mono font-semibold">
+                      {money(row.merchRevenueUsd)}
+                    </td>
+                    <td className="py-2.5">
+                      <span className="inline-block rounded bg-amber-500/10 px-2 py-0.5 text-[11px] text-amber-700 dark:text-amber-300">
+                        {row.gapNote}
                       </span>
-                    ))}
-                  </div>
-                </div>
-
-                <div className="flex gap-2 shrink-0">
-                  <Button
-                    size="sm"
-                    disabled={busyId === dec.id || dec.status === "approved"}
-                    onClick={() => handleDecision(dec, "approved")}
-                    className="gap-1"
-                  >
-                    <Check className="h-3.5 w-3.5" /> Approve
-                  </Button>
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    disabled={busyId === dec.id || dec.status === "dismissed"}
-                    onClick={() => handleDecision(dec, "dismissed")}
-                    className="gap-1"
-                  >
-                    <X className="h-3.5 w-3.5" /> Dismiss
-                  </Button>
-                </div>
-              </div>
-            ))
-          )}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
         </CardContent>
       </Card>
 
-      {/* Customer Value Segments + Revenue Forecast */}
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-        <Card>
+      {/* 2. Predictive Outlook + Days-to-Stockout Runway */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
+        <Card className="lg:col-span-6">
           <CardHeader>
-            <CardTitle className="text-base">
-              Customer Value Segments
+            <CardTitle className="text-base flex items-center gap-2">
+              <TrendingUp className="h-4 w-4 text-emerald-500" />
+              3-Month Revenue Forecast (OLS Regression)
             </CardTitle>
             <CardDescription>
-              Grouped by how recently, how often, and how much customers spend.
+              Historical monthly realized trajectory paired with projected upper/lower
+              confidence bounds
             </CardDescription>
           </CardHeader>
           <CardContent className="space-y-4">
-            <BarChartSvg
-              data={clusters.map((c) => ({
-                label: c.segment,
-                subLabel: `${c.count} (${c.sharePct}%)`,
-                value: c.totalSpendUsd,
-              }))}
-              valueFormatter={(v) => money(v)}
-              barColorClass="fill-amber-500"
+            <ForecastLineChartSvg
+              points={forecastPoints}
+              valueFormatter={money}
             />
-            <div className="overflow-x-auto border-t pt-3">
-              <table className="w-full text-xs">
-                <thead>
-                  <tr className="border-b text-left text-muted-foreground">
-                    <th className="py-1.5 pr-3">Segment</th>
-                    <th className="py-1.5 pr-3 text-right">Customers</th>
-                    <th className="py-1.5 pr-3 text-right">Avg Spend</th>
-                    <th className="py-1.5 text-right">Total Spend</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {clusters.map((c) => (
-                    <tr key={c.segment} className="border-b last:border-0">
-                      <td className="py-1.5 pr-3 font-medium">
-                        {c.segment}{" "}
-                        <span className="text-muted-foreground font-normal">
-                          ({c.sharePct}%)
-                        </span>
-                      </td>
-                      <td className="py-1.5 pr-3 text-right font-mono">
-                        {c.count.toLocaleString()}
-                      </td>
-                      <td className="py-1.5 pr-3 text-right font-mono">
-                        {money(c.avgSpendUsd)}
-                      </td>
-                      <td className="py-1.5 text-right font-mono font-semibold">
-                        {money(c.totalSpendUsd)}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
+            <div className="grid grid-cols-3 gap-2 text-xs">
+              {forecastPoints
+                .filter((f) => f.actualUsd === null)
+                .map((f) => (
+                  <div key={f.period} className="rounded-lg border p-2.5">
+                    <div className="text-[11px] text-muted-foreground">
+                      {f.period}
+                    </div>
+                    <div className="font-bold text-sm mt-0.5">
+                      {money(f.projectedUsd)}
+                    </div>
+                    <div className="text-[10px] text-muted-foreground mt-0.5">
+                      {money(f.lowerBoundUsd)} – {money(f.upperBoundUsd)}
+                    </div>
+                  </div>
+                ))}
             </div>
           </CardContent>
         </Card>
 
-        <Card>
+        <Card className="lg:col-span-6">
           <CardHeader>
-            <CardTitle className="text-base">
-              3-Month Revenue Outlook
+            <CardTitle className="text-base flex items-center gap-2">
+              <AlertTriangle className="h-4 w-4 text-amber-500" />
+              Days-to-Stockout Runway
             </CardTitle>
             <CardDescription>
-              Recent monthly realized revenue compared with projected 3-month range.
+              Physical inventory depletion velocity calculated from trailing
+              order demand
             </CardDescription>
           </CardHeader>
           <CardContent>
-            {snapshot.mining.forecast.length === 0 ? (
-              <div className="h-44 flex items-center justify-center rounded-md border border-dashed text-xs text-muted-foreground">
-                No live transactions or subscription revenue available yet to compute a forecast.
+            {intel?.stockoutRunway?.length ? (
+              <div className="overflow-x-auto">
+                <table className="w-full text-xs">
+                  <thead>
+                    <tr className="border-b text-left text-muted-foreground">
+                      <th className="py-2 pr-3">Product</th>
+                      <th className="py-2 pr-3">Variant</th>
+                      <th className="py-2 pr-3">On Hand</th>
+                      <th className="py-2 pr-3">Daily Burn</th>
+                      <th className="py-2 text-right">Est. Runway</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {intel.stockoutRunway.map((row) => (
+                      <tr key={row.sku} className="border-b last:border-0">
+                        <td className="py-2 pr-3 font-medium">
+                          {row.productName}
+                        </td>
+                        <td className="py-2 pr-3 text-muted-foreground">
+                          {row.sizeOrFormat}
+                        </td>
+                        <td className="py-2 pr-3 font-mono">{row.stock}</td>
+                        <td className="py-2 pr-3 font-mono">
+                          {row.avgDailyUnits.toFixed(2)}/d
+                        </td>
+                        <td className="py-2 text-right">
+                          <Badge
+                            variant={
+                              row.estDaysLeft <= 14 ? "destructive" : "secondary"
+                            }
+                            className="font-mono text-[10px]"
+                          >
+                            {row.estDaysLeft} days
+                          </Badge>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
               </div>
             ) : (
-              <ForecastLineChartSvg
-                points={snapshot.mining.forecast}
-                valueFormatter={(v) => money(v)}
-              />
+              <p className="text-xs text-muted-foreground py-8 text-center">
+                No fast-depleting physical variants currently below 90-day
+                runway.
+              </p>
             )}
           </CardContent>
         </Card>
       </div>
 
-      {/* Product Bundles & Cross-Business Patterns */}
+      {/* 3. SCD2 Price Change Impact + Customer RFM & Association Rules */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
+        <Card className="lg:col-span-4">
+          <CardHeader>
+            <CardTitle className="text-base flex items-center gap-2">
+              <History className="h-4 w-4 text-indigo-500" />
+              SCD Type 2 Price Changes
+            </CardTitle>
+            <CardDescription>
+              Historical price revisions tracked across dim_product versions
+            </CardDescription>
+          </CardHeader>
+          <CardContent className="space-y-2.5 text-xs">
+            {intel?.priceImpacts?.length ? (
+              intel.priceImpacts.map((p) => (
+                <div
+                  key={`${p.naturalProductId}-${p.changedAt}`}
+                  className="rounded-lg border p-2.5 space-y-1"
+                >
+                  <div className="font-medium truncate">{p.productName}</div>
+                  <div className="flex items-center justify-between text-muted-foreground">
+                    <span>
+                      {money(p.oldPriceUsd)} →{" "}
+                      <strong className="text-foreground">
+                        {money(p.newPriceUsd)}
+                      </strong>
+                    </span>
+                    <span className="text-[10px]">
+                      {p.changedAt.slice(0, 10)}
+                    </span>
+                  </div>
+                </div>
+              ))
+            ) : (
+              <p className="text-muted-foreground">
+                No historical price transitions recorded in dim_product SCD2
+                yet. Future catalog price edits appear here automatically.
+              </p>
+            )}
+          </CardContent>
+        </Card>
+
+        <Card className="lg:col-span-4">
+          <CardHeader>
+            <CardTitle className="text-base flex items-center gap-2">
+              <Users className="h-4 w-4 text-sky-500" />
+              RFM Customer Segmentation
+            </CardTitle>
+            <CardDescription>
+              Recency, Frequency &amp; Spend tier distribution across unified
+              buyers
+            </CardDescription>
+          </CardHeader>
+          <CardContent className="space-y-2.5 text-xs">
+            {rfmSegments.map((seg) => (
+              <div
+                key={seg.segment}
+                className="flex items-center justify-between border-b last:border-0 pb-2"
+              >
+                <div>
+                  <div className="font-semibold">{seg.segment}</div>
+                  <div className="text-[11px] text-muted-foreground">
+                    {seg.count.toLocaleString()} buyers ({seg.sharePct}%)
+                  </div>
+                </div>
+                <div className="text-right">
+                  <div className="font-mono font-semibold">
+                    {money(seg.totalSpendUsd)}
+                  </div>
+                  <div className="text-[11px] text-muted-foreground">
+                    Avg {money(seg.avgSpendUsd)}
+                  </div>
+                </div>
+              </div>
+            ))}
+          </CardContent>
+        </Card>
+
+        <Card className="lg:col-span-4">
+          <CardHeader>
+            <CardTitle className="text-base">
+              Market Basket &amp; Cross-Org Affinity
+            </CardTitle>
+            <CardDescription>
+              Co-occurrence rules across order items and shared buyer emails
+            </CardDescription>
+          </CardHeader>
+          <CardContent className="space-y-2.5 text-xs">
+            {intel?.audienceHealth &&
+              intel.audienceHealth.crossOrgOverlapCount === 0 && (
+                <div className="rounded-lg border border-amber-500/30 bg-amber-500/10 p-2.5 text-[11px] text-amber-700 dark:text-amber-300">
+                  Zero verified buyer overlap detected between Manga and
+                  Merchandise storefronts — cross-store bundle promotions are an
+                  untapped growth channel.
+                </div>
+              )}
+            {basketRules.slice(0, 4).map((rule) => (
+              <div
+                key={`${rule.antecedent}-${rule.consequent}`}
+                className="rounded-lg border p-2.5 space-y-1"
+              >
+                <div className="font-medium">
+                  {rule.antecedent} → {rule.consequent}
+                </div>
+                <div className="text-[11px] text-muted-foreground">
+                  Support {rule.supportPct}% • Confidence {rule.confidencePct}%
+                  • Lift {rule.lift}x
+                </div>
+              </div>
+            ))}
+          </CardContent>
+        </Card>
+      </div>
+
+      {/* 4. Prescriptive Owner Moves */}
       <Card>
         <CardHeader>
-          <CardTitle className="text-base">
-            Product Bundles &amp; Cross-Business Buying Patterns
+          <CardTitle className="text-base flex items-center gap-2">
+            <Sparkles className="h-4 w-4 text-indigo-500" />
+            Prescriptive Owner Decisions ({snapshot.decisions.length})
           </CardTitle>
           <CardDescription>
-            Identifies items frequently bought together inside the same order as well as cross-business buyer overlap.
+            Approve or dismiss actions synthesized from profitability, supplier
+            risk, and engagement data
           </CardDescription>
         </CardHeader>
-        <CardContent>
-          {snapshot.mining.associationRules.length === 0 ? (
-            <p className="text-xs text-muted-foreground">
-              No multi-item bundle or cross-business buying patterns detected yet.
-            </p>
-          ) : (
-            <div className="overflow-x-auto">
-              <table className="w-full text-xs">
-                <thead>
-                  <tr className="border-b text-left text-muted-foreground">
-                    <th className="py-2 pr-3">When Customers Buy...</th>
-                    <th className="py-2 pr-3">They Also Buy...</th>
-                    <th className="py-2 pr-3">Reach</th>
-                    <th className="py-2 pr-3">Likelihood</th>
-                    <th className="py-2 pr-3">Strength</th>
-                    <th className="py-2">Summary</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {snapshot.mining.associationRules.map((r, i) => (
-                    <tr key={i} className="border-b last:border-0">
-                      <td className="py-2.5 pr-3 font-medium">{r.antecedent}</td>
-                      <td className="py-2.5 pr-3 font-medium">{r.consequent}</td>
-                      <td className="py-2.5 pr-3 font-mono">{r.supportPct}%</td>
-                      <td className="py-2.5 pr-3 font-mono">
-                        {r.confidencePct}%
-                      </td>
-                      <td className="py-2.5 pr-3 font-mono font-bold text-emerald-600 dark:text-emerald-400">
-                        {r.lift}x
-                      </td>
-                      <td className="py-2.5 text-muted-foreground">{r.insight}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
+        <CardContent className="space-y-3">
+          {statusMessage && (
+            <div className="rounded-lg border border-emerald-500/30 bg-emerald-500/10 p-3 text-xs text-emerald-700 dark:text-emerald-300">
+              {statusMessage}
             </div>
           )}
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            {snapshot.decisions.map((d) => (
+              <div
+                key={d.id}
+                className="rounded-lg border p-4 space-y-2.5 text-xs"
+              >
+                <div className="flex items-start justify-between gap-2">
+                  <div>
+                    <div className="flex items-center gap-2">
+                      <Badge variant="outline" className="text-[10px]">
+                        {d.category}
+                      </Badge>
+                      <Badge
+                        variant={
+                          d.status === "approved"
+                            ? "secondary"
+                            : d.status === "dismissed"
+                              ? "outline"
+                              : "default"
+                        }
+                        className="text-[10px] uppercase"
+                      >
+                        {d.status}
+                      </Badge>
+                    </div>
+                    <h3 className="font-semibold text-sm mt-1.5">{d.title}</h3>
+                  </div>
+                  <div className="flex items-center gap-1 shrink-0">
+                    {d.status !== "approved" && (
+                      <Button
+                        size="sm"
+                        variant="default"
+                        className="h-7 text-xs gap-1"
+                        disabled={busyId === d.id}
+                        onClick={() => handleDecision(d, "approved")}
+                      >
+                        <CheckCircle2 className="h-3.5 w-3.5" />
+                        Approve
+                      </Button>
+                    )}
+                    {d.status !== "dismissed" && (
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        className="h-7 text-xs gap-1"
+                        disabled={busyId === d.id}
+                        onClick={() => handleDecision(d, "dismissed")}
+                      >
+                        <XCircle className="h-3.5 w-3.5" />
+                        Dismiss
+                      </Button>
+                    )}
+                  </div>
+                </div>
+                <p className="text-muted-foreground leading-relaxed">
+                  {d.recommendationText}
+                </p>
+                {Object.keys(d.supportingMetrics || {}).length > 0 && (
+                  <div className="flex flex-wrap gap-1.5 pt-1">
+                    {Object.entries(d.supportingMetrics).map(([k, v]) => (
+                      <span
+                        key={k}
+                        className="rounded bg-muted px-2 py-0.5 font-mono text-[11px]"
+                      >
+                        {k}: {String(v)}
+                      </span>
+                    ))}
+                  </div>
+                )}
+              </div>
+            ))}
+          </div>
         </CardContent>
       </Card>
     </div>

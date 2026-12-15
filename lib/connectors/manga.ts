@@ -1,6 +1,10 @@
+import { fetchSupabaseRestAll } from "@/lib/connectors/rest";
 import {
   EngagementFactRecord,
   EtlQualityLog,
+  InventoryMovementRecord,
+  OperatingExpenseRecord,
+  ReturnRefundRecord,
   UnifiedCustomer,
   UnifiedProduct,
   UnifiedTransaction,
@@ -119,6 +123,34 @@ interface MangaProfileRow {
   created_at: string;
 }
 
+interface MangaOpExRow {
+  id: number;
+  category?: string | null;
+  amount: number | string;
+  expense_date: string;
+  reference?: string | null;
+}
+
+interface MangaRefundRow {
+  id: number;
+  order_item_id: number;
+  quantity: number;
+  amount: number | string;
+  reason?: string | null;
+  status: string;
+  created_at: string;
+}
+
+interface MangaInvMovementRow {
+  id: number;
+  product_id: number;
+  movement_type: string;
+  quantity_change: number;
+  reference?: string | null;
+  note?: string | null;
+  created_at: string;
+}
+
 export interface MangaExtractionResult {
   connected: boolean;
   products: UnifiedProduct[];
@@ -127,6 +159,9 @@ export interface MangaExtractionResult {
   customers: UnifiedCustomer[];
   engagementFacts: EngagementFactRecord[];
   suppliers: { externalId: string; name: string; email?: string | null; status: string }[];
+  operatingExpenses: OperatingExpenseRecord[];
+  refunds: ReturnRefundRecord[];
+  inventoryMovements: InventoryMovementRecord[];
   seriesCount: number;
   chaptersCount: number;
   ordersLiveAccessible: boolean;
@@ -139,69 +174,6 @@ function toUsdBase(rawPhpOrUsd: number | string | null | undefined): number {
   const num = Number(rawPhpOrUsd ?? 0);
   if (!Number.isFinite(num) || num <= 0) return 0;
   return num >= 40 ? Number((num / 58).toFixed(2)) : Number(num.toFixed(2));
-}
-
-async function fetchSupabaseRest<T>(
-  baseUrl: string,
-  apiKey: string,
-  path: string,
-): Promise<{ ok: boolean; status: number; data: T[] | null; error?: string }> {
-  try {
-    const cleanBase = baseUrl.replace(/\/+$/, "");
-    const res = await fetch(`${cleanBase}/rest/v1/${path}`, {
-      headers: {
-        apikey: apiKey,
-        Authorization: `Bearer ${apiKey}`,
-        Accept: "application/json",
-      },
-      cache: "no-store",
-    });
-
-    if (!res.ok) {
-      const text = await res.text();
-      return { ok: false, status: res.status, data: null, error: text };
-    }
-    const json = (await res.json()) as T[];
-    return { ok: true, status: res.status, data: json };
-  } catch (err) {
-    return {
-      ok: false,
-      status: 0,
-      data: null,
-      error: err instanceof Error ? err.message : "Network error",
-    };
-  }
-}
-
-async function fetchSupabaseRestAll<T>(
-  baseUrl: string,
-  apiKey: string,
-  basePath: string,
-  pageSize = 1000,
-  maxRows = 5000,
-): Promise<{ ok: boolean; status: number; data: T[] | null; error?: string }> {
-  const all: T[] = [];
-  let offset = 0;
-  let lastStatus = 200;
-
-  while (offset < maxRows) {
-    const sep = basePath.includes("?") ? "&" : "?";
-    const res = await fetchSupabaseRest<T>(
-      baseUrl,
-      apiKey,
-      `${basePath}${sep}limit=${pageSize}&offset=${offset}`,
-    );
-    if (!res.ok || !res.data) {
-      if (offset === 0) return res;
-      break;
-    }
-    lastStatus = res.status;
-    all.push(...res.data);
-    if (res.data.length < pageSize) break;
-    offset += pageSize;
-  }
-
-  return { ok: true, status: lastStatus, data: all };
 }
 
 export async function extractMangaLive(
@@ -222,6 +194,9 @@ export async function extractMangaLive(
       customers: [],
       engagementFacts: [],
       suppliers: [],
+      operatingExpenses: [],
+      refunds: [],
+      inventoryMovements: [],
       seriesCount: 0,
       chaptersCount: 0,
       ordersLiveAccessible: false,
@@ -250,40 +225,40 @@ export async function extractMangaLive(
     chaptersRes,
     novelChaptersRes,
   ] = await Promise.all([
-    fetchSupabaseRest<MangaProductRow>(
+    fetchSupabaseRestAll<MangaProductRow>(
       url,
       key,
-      "products?select=id,sku,title,slug,author,publisher,category_id,genre,format,price,digital_price,acquisition_cost,stock,status,created_at,updated_at&order=id.asc&limit=200",
+      "products?select=id,sku,title,slug,author,publisher,category_id,genre,format,price,digital_price,acquisition_cost,stock,status,created_at,updated_at&order=id.asc",
     ),
-    fetchSupabaseRest<MangaVariantRow>(
+    fetchSupabaseRestAll<MangaVariantRow>(
       url,
       key,
-      "product_variants?select=id,product_id,variant_name,sku,price,stock&limit=500",
+      "product_variants?select=id,product_id,variant_name,sku,price,stock&order=id.asc",
     ),
-    fetchSupabaseRest<MangaCategoryRow>(
+    fetchSupabaseRestAll<MangaCategoryRow>(
       url,
       key,
-      "categories?select=id,name&limit=100",
+      "categories?select=id,name&order=id.asc",
     ),
-    fetchSupabaseRest<MangaSupplierRow>(
+    fetchSupabaseRestAll<MangaSupplierRow>(
       url,
       key,
-      "suppliers?select=id,name,email,status&limit=100",
+      "suppliers?select=id,name,email,status&order=id.asc",
     ),
-    fetchSupabaseRest<MangaSeriesRow>(
+    fetchSupabaseRestAll<MangaSeriesRow>(
       url,
       key,
-      "manga_series?select=id,title,slug,genre,series_type,publication_status,created_at&order=id.asc&limit=200",
+      "manga_series?select=id,title,slug,genre,series_type,publication_status,created_at&order=id.asc",
     ),
-    fetchSupabaseRest<MangaChapterRow>(
+    fetchSupabaseRestAll<MangaChapterRow>(
       url,
       key,
-      "chapters?select=id,series_id,chapter_number,title,access_type,price,status&limit=500",
+      "chapters?select=id,series_id,chapter_number,title,access_type,price,status&order=id.asc",
     ),
-    fetchSupabaseRest<MangaChapterRow>(
+    fetchSupabaseRestAll<MangaChapterRow>(
       url,
       key,
-      "novel_chapters?select=id,series_id,chapter_number,title,access_type,price,status&limit=500",
+      "novel_chapters?select=id,series_id,chapter_number,title,access_type,price,status&order=id.asc",
     ),
   ]);
 
@@ -296,6 +271,9 @@ export async function extractMangaLive(
       customers: [],
       engagementFacts: [],
       suppliers: [],
+      operatingExpenses: [],
+      refunds: [],
+      inventoryMovements: [],
       seriesCount: 0,
       chaptersCount: 0,
       ordersLiveAccessible: false,
@@ -412,41 +390,63 @@ export async function extractMangaLive(
   }
 
   // Probe orders, order_items, series_views, series_follows, reviews, profiles
-  const [ordersRes, orderItemsRes, viewsRes, followsRes, reviewsRes, profilesRes] =
-    await Promise.all([
-      fetchSupabaseRestAll<MangaOrderRow>(
-        url,
-        key,
-        "orders?select=id,order_number,user_id,total,payment_method,payment_status,order_status,recipient,created_at&order=id.desc",
-      ),
-      fetchSupabaseRestAll<MangaOrderItemRow>(
-        url,
-        key,
-        "order_items?select=id,order_id,product_id,title_snapshot,quantity,unit_price,unit_cost,edition&order=order_id.desc",
-      ),
-      fetchSupabaseRest<MangaSeriesViewRow>(
-        url,
-        key,
-        "series_views?select=id,series_id,view_date,views&limit=1000",
-      ),
-      fetchSupabaseRestAll<MangaSeriesFollowRow>(
-        url,
-        key,
-        "series_follows?select=id,series_id&order=id.asc",
-      ),
-      fetchSupabaseRest<MangaReviewRow>(
-        url,
-        key,
-        "reviews?select=id,series_id,product_id,rating,created_at&limit=500",
-      ),
-      fetchSupabaseRestAll<MangaProfileRow>(
-        url,
-        key,
-        "profiles?select=id,display_name,email,role,status,created_at&order=created_at.desc",
-        1000,
-        3000,
-      ),
-    ]);
+  const [
+    ordersRes,
+    orderItemsRes,
+    viewsRes,
+    followsRes,
+    reviewsRes,
+    profilesRes,
+    opExRes,
+    refundsRes,
+    invMovRes,
+  ] = await Promise.all([
+    fetchSupabaseRestAll<MangaOrderRow>(
+      url,
+      key,
+      "orders?select=id,order_number,user_id,total,payment_method,payment_status,order_status,recipient,created_at&order=id.desc",
+    ),
+    fetchSupabaseRestAll<MangaOrderItemRow>(
+      url,
+      key,
+      "order_items?select=id,order_id,product_id,title_snapshot,quantity,unit_price,unit_cost,edition&order=order_id.desc",
+    ),
+    fetchSupabaseRestAll<MangaSeriesViewRow>(
+      url,
+      key,
+      "series_views?select=id,series_id,view_date,views&order=id.asc",
+    ),
+    fetchSupabaseRestAll<MangaSeriesFollowRow>(
+      url,
+      key,
+      "series_follows?select=id,series_id&order=id.asc",
+    ),
+    fetchSupabaseRestAll<MangaReviewRow>(
+      url,
+      key,
+      "reviews?select=id,series_id,product_id,rating,created_at&order=id.asc",
+    ),
+    fetchSupabaseRestAll<MangaProfileRow>(
+      url,
+      key,
+      "profiles?select=id,display_name,email,role,status,created_at&order=created_at.desc",
+    ),
+    fetchSupabaseRestAll<MangaOpExRow>(
+      url,
+      key,
+      "operating_expenses?select=id,category,amount,expense_date,reference&order=expense_date.desc",
+    ),
+    fetchSupabaseRestAll<MangaRefundRow>(
+      url,
+      key,
+      "refunds?select=id,order_item_id,quantity,amount,reason,status,created_at&order=created_at.desc",
+    ),
+    fetchSupabaseRestAll<MangaInvMovementRow>(
+      url,
+      key,
+      "inventory_movements?select=id,product_id,movement_type,quantity_change,reference,note,created_at&order=created_at.desc",
+    ),
+  ]);
 
   const rawOrders = ordersRes.ok && ordersRes.data ? ordersRes.data : [];
   const rawProfiles = profilesRes.ok && profilesRes.data ? profilesRes.data : [];
@@ -688,6 +688,41 @@ export async function extractMangaLive(
           )
       : [];
 
+  const rawOpEx = opExRes.ok && opExRes.data ? opExRes.data : [];
+  const rawRefunds = refundsRes.ok && refundsRes.data ? refundsRes.data : [];
+  const rawInvMovs = invMovRes.ok && invMovRes.data ? invMovRes.data : [];
+
+  const operatingExpenses: OperatingExpenseRecord[] = rawOpEx.map((e) => ({
+    id: `manga-exp-${e.id}`,
+    orgSlug: "manga",
+    category: e.category || "Operating Expense",
+    amountUsd: toUsdBase(e.amount),
+    expenseDate: e.expense_date,
+    reference: e.reference ?? null,
+  }));
+
+  const refunds: ReturnRefundRecord[] = rawRefunds.map((r) => ({
+    id: `manga-ref-${r.id}`,
+    orgSlug: "manga",
+    orderId: String(r.order_item_id),
+    reason: r.reason || "Customer Refund",
+    status: r.status || "completed",
+    refundAmountUsd: toUsdBase(r.amount),
+    restock: false,
+    createdAt: r.created_at,
+  }));
+
+  const inventoryMovements: InventoryMovementRecord[] = rawInvMovs.map((m) => ({
+    id: `manga-mov-${m.id}`,
+    orgSlug: "manga",
+    itemRef: String(m.product_id),
+    itemName: prodMap.get(m.product_id)?.title || `Manga Product #${m.product_id}`,
+    movementType: m.movement_type,
+    quantityChange: Number(m.quantity_change ?? 0),
+    reason: m.note || m.reference || m.movement_type,
+    createdAt: m.created_at,
+  }));
+
   return {
     connected: true,
     products,
@@ -701,6 +736,9 @@ export async function extractMangaLive(
       email: s.email,
       status: s.status,
     })),
+    operatingExpenses,
+    refunds,
+    inventoryMovements,
     seriesCount: rawSeries.length,
     chaptersCount: rawChapters.length + rawNovelChapters.length,
     ordersLiveAccessible,

@@ -1,4 +1,5 @@
 import { extractAnimeLive } from "@/lib/connectors/anime";
+import { syncBronzeSchemaForOrg } from "@/lib/connectors/bronze";
 import { extractMangaLive } from "@/lib/connectors/manga";
 import { extractMerchandiseLive } from "@/lib/connectors/merchandise";
 import { decryptSecret } from "@/lib/crypto";
@@ -8,8 +9,14 @@ import {
   EngagementFactRecord,
   EtlQualityLog,
   EtlRunRecord,
+  InventoryMovementRecord,
+  OperatingExpenseRecord,
+  OrderStatusEventRecord,
   OrganizationRecord,
+  ReturnRefundRecord,
+  ShipmentRecord,
   SubscriptionFactRecord,
+  SupplierPoRecord,
   UnifiedCustomer,
   UnifiedProduct,
   UnifiedTransaction,
@@ -24,6 +31,14 @@ export interface EtlExecutionBundle {
   customers: UnifiedCustomer[];
   engagementFacts: EngagementFactRecord[];
   subscriptionFacts: SubscriptionFactRecord[];
+  ops: {
+    operatingExpenses: OperatingExpenseRecord[];
+    returnsRefunds: ReturnRefundRecord[];
+    shipments: ShipmentRecord[];
+    supplierPos: SupplierPoRecord[];
+    inventoryMovements: InventoryMovementRecord[];
+    orderStatusEvents: OrderStatusEventRecord[];
+  };
   suppliersCount: number;
 }
 
@@ -111,6 +126,9 @@ export async function runLoxadaEtlPipeline(
           customers: [],
           engagementFacts: [],
           suppliers: [],
+          operatingExpenses: [],
+          refunds: [],
+          inventoryMovements: [],
           seriesCount: 0,
           chaptersCount: 0,
           ordersLiveAccessible: false,
@@ -166,6 +184,11 @@ export async function runLoxadaEtlPipeline(
           transactions: [],
           customers: [],
           suppliers: [],
+          shipments: [],
+          returns: [],
+          supplierPos: [],
+          inventoryMovements: [],
+          orderStatusEvents: [],
           ordersLiveAccessible: false,
           error: "Organization is set to inactive; extraction skipped.",
           qualityLogs: [
@@ -282,6 +305,71 @@ export async function runLoxadaEtlPipeline(
       if (!supabaseOverride) {
         const { data: userData } = await supabase.auth.getUser();
         triggeredBy = userData.user?.id ?? null;
+      }
+
+      // Create initial etl_runs row so Bronze history snapshots can reference etl_run_id
+      const { data: runInsert } = await supabase
+        .from("etl_runs")
+        .insert({
+          triggered_by: triggeredBy,
+          trigger_mode: triggerMode,
+          status: "running",
+          records_extracted: allProductsRaw.length + allTransactionsRaw.length,
+          records_cleansed: cleansedCount,
+          records_loaded: 0,
+          quality_score: qualityScore,
+          summary: {
+            ...(executionId ? { executionId } : {}),
+            sourceTotalUsd,
+            warehouseLoadedUsd: sourceTotalUsd,
+            varianceUsd: 0,
+            merchLiveProductsCount: merchProducts.length,
+          },
+          started_at: startedAt,
+        })
+        .select("id")
+        .single();
+
+      // 2b. BRONZE LAYER MIRROR: Full-schema replication (src_manga, src_anime, src_merch) + append-only history
+      const bronzeSummaries = await Promise.all([
+        mangaActive
+          ? syncBronzeSchemaForOrg({
+              supabase,
+              schemaName: "src_manga",
+              sourceUrl: mangaCreds.url,
+              sourceKey: mangaCreds.key,
+              etlRunId: runInsert?.id ?? null,
+            })
+          : Promise.resolve(null),
+        animeActive
+          ? syncBronzeSchemaForOrg({
+              supabase,
+              schemaName: "src_anime",
+              sourceUrl: animeCreds.url,
+              sourceKey: animeCreds.key,
+              etlRunId: runInsert?.id ?? null,
+            })
+          : Promise.resolve(null),
+        merchActive
+          ? syncBronzeSchemaForOrg({
+              supabase,
+              schemaName: "src_merch",
+              sourceUrl: merchCreds.url,
+              sourceKey: merchCreds.key,
+              etlRunId: runInsert?.id ?? null,
+            })
+          : Promise.resolve(null),
+      ]);
+
+      let bronzeTablesSynced = 0;
+      let bronzeRowsMirrored = 0;
+      let bronzeHistoryInserted = 0;
+      for (const bs of bronzeSummaries) {
+        if (!bs) continue;
+        bronzeTablesSynced += bs.tablesSynced;
+        bronzeRowsMirrored += bs.rowsMirrored;
+        bronzeHistoryInserted += bs.historyInserted;
+        qualityLogs.push(...bs.qualityLogs);
       }
 
       const upsertInChunks = async (
@@ -712,32 +800,78 @@ export async function runLoxadaEtlPipeline(
         factEngRows.length;
 
       const finishedAt = new Date().toISOString();
-      const { data: runInsert } = await supabase
-        .from("etl_runs")
-        .insert({
-          triggered_by: triggeredBy,
-          trigger_mode: triggerMode,
-          status: hasErrors
-            ? "failed"
-            : hasWarnings
-              ? "completed_with_warnings"
-              : "completed",
-          records_extracted: allProductsRaw.length + allTransactionsRaw.length,
-          records_cleansed: cleansedCount,
-          records_loaded: recordsLoaded,
-          quality_score: qualityScore,
-          summary: {
-            ...(executionId ? { executionId } : {}),
-            sourceTotalUsd,
-            warehouseLoadedUsd: sourceTotalUsd,
-            varianceUsd: 0,
-            merchLiveProductsCount: merchProducts.length,
-          },
-          started_at: startedAt,
-          finished_at: finishedAt,
-        })
-        .select("id")
-        .single();
+      const finalStatus = hasErrors
+        ? "failed"
+        : hasWarnings || qualityLogs.some((l) => l.severity === "warning")
+          ? "completed_with_warnings"
+          : "completed";
+
+      if (runInsert?.id) {
+        await supabase
+          .from("etl_runs")
+          .update({
+            status: finalStatus,
+            records_extracted:
+              allProductsRaw.length + allTransactionsRaw.length,
+            records_cleansed: cleansedCount,
+            records_loaded: recordsLoaded,
+            quality_score: qualityScore,
+            summary: {
+              ...(executionId ? { executionId } : {}),
+              sourceTotalUsd,
+              warehouseLoadedUsd: sourceTotalUsd,
+              varianceUsd: 0,
+              merchLiveProductsCount: merchProducts.length,
+              bronzeTablesSynced,
+              bronzeRowsMirrored,
+              bronzeHistoryInserted,
+            },
+            finished_at: finishedAt,
+          })
+          .eq("id", runInsert.id);
+      }
+
+      // Enforce data_retention_days on change archive & quality logs (fact_* and dim_* stay permanent)
+      try {
+        const { data: retSettings } = await supabase
+          .from("system_settings")
+          .select("data_retention_days")
+          .eq("id", "global")
+          .maybeSingle();
+        const retentionDays = Math.max(
+          30,
+          Number(retSettings?.data_retention_days ?? 365),
+        );
+        const cutoffIso = new Date(
+          Date.now() - retentionDays * 86400000,
+        ).toISOString();
+
+        const [{ count: prunedHist }, { count: prunedLogs }] = await Promise.all([
+          supabase
+            .from("dw_raw_change_history")
+            .delete({ count: "exact" })
+            .lt("recorded_at", cutoffIso),
+          supabase
+            .from("etl_data_quality_logs")
+            .delete({ count: "exact" })
+            .lt("created_at", cutoffIso),
+        ]);
+        const totalPruned = (prunedHist ?? 0) + (prunedLogs ?? 0);
+        if (totalPruned > 0) {
+          qualityLogs.push({
+            id: `dq-retention-prune-${Date.now()}`,
+            organizationSlug: "global",
+            severity: "info",
+            ruleName: "RETENTION_PRUNE_EXECUTED",
+            affectedTable: "dw_raw_change_history, etl_data_quality_logs",
+            recordsAffected: totalPruned,
+            message: `Pruned ${totalPruned} archived log/history rows older than ${retentionDays} days (fact_*/dim_*/src_* preserved).`,
+            createdAt: finishedAt,
+          });
+        }
+      } catch {
+        // Non-fatal if Bronze table not yet migrated
+      }
 
       if (runInsert?.id && qualityLogs.length > 0) {
         await supabase.from("etl_data_quality_logs").insert(
@@ -806,6 +940,17 @@ export async function runLoxadaEtlPipeline(
     customers: allCustomers,
     engagementFacts,
     subscriptionFacts,
+    ops: {
+      operatingExpenses: mangaResult.operatingExpenses,
+      returnsRefunds: [...merchResult.returns, ...mangaResult.refunds],
+      shipments: merchResult.shipments,
+      supplierPos: merchResult.supplierPos,
+      inventoryMovements: [
+        ...merchResult.inventoryMovements,
+        ...mangaResult.inventoryMovements,
+      ],
+      orderStatusEvents: merchResult.orderStatusEvents,
+    },
     suppliersCount: mangaResult.suppliers.length + merchResult.suppliers.length,
   };
 }

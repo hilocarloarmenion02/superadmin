@@ -1,5 +1,11 @@
+import { fetchSupabaseRestAll } from "@/lib/connectors/rest";
 import {
   EtlQualityLog,
+  InventoryMovementRecord,
+  OrderStatusEventRecord,
+  ReturnRefundRecord,
+  ShipmentRecord,
+  SupplierPoRecord,
   UnifiedCustomer,
   UnifiedProduct,
   UnifiedTransaction,
@@ -53,6 +59,7 @@ interface MerchOrderItemRow {
   id: string;
   order_id: string;
   product_id: number | null;
+  product_variant_id?: string | null;
   product_name: string;
   unit_price: number | string;
   quantity: number;
@@ -74,6 +81,71 @@ interface MerchSupplierRow {
   verification_status?: string | null;
 }
 
+interface MerchPoRow {
+  id: string;
+  purchase_order_number: string;
+  supplier_id: string;
+  status: string;
+  ordered_at: string;
+  expected_on?: string | null;
+}
+
+interface MerchPoLineRow {
+  id: string;
+  purchase_order_id: string;
+  product_variant_id: string;
+  quantity_ordered: number;
+  unit_cost_php: number | string;
+}
+
+interface MerchReceiptRow {
+  id: string;
+  purchase_order_id: string;
+  received_at: string;
+}
+
+interface MerchShipmentRow {
+  id: string;
+  order_id: string;
+  carrier?: string | null;
+  tracking_number?: string | null;
+  status: string;
+  shipped_at?: string | null;
+  delivered_at?: string | null;
+  created_at: string;
+}
+
+interface MerchReturnRow {
+  id: string;
+  order_id: string;
+  reason: string;
+  status: string;
+  refund_amount?: number | string | null;
+  restock: boolean;
+  created_at: string;
+}
+
+interface MerchInvMovementRow {
+  id: string;
+  product_variant_id: string;
+  movement_type: string;
+  quantity_change: number;
+  reference_type: string;
+  reason?: string | null;
+  created_at: string;
+}
+
+interface MerchOrderHistoryRow {
+  id: string;
+  order_id: string;
+  from_status?: string | null;
+  to_status: string;
+  from_payment_status?: string | null;
+  to_payment_status?: string | null;
+  reason?: string | null;
+  created_at: string;
+}
+
 export interface MerchExtractionResult {
   connected: boolean;
   products: UnifiedProduct[];
@@ -86,72 +158,14 @@ export interface MerchExtractionResult {
     email?: string | null;
     status: string;
   }[];
+  shipments: ShipmentRecord[];
+  returns: ReturnRefundRecord[];
+  supplierPos: SupplierPoRecord[];
+  inventoryMovements: InventoryMovementRecord[];
+  orderStatusEvents: OrderStatusEventRecord[];
   ordersLiveAccessible: boolean;
   qualityLogs: EtlQualityLog[];
   error?: string;
-}
-
-async function fetchSupabaseRest<T>(
-  baseUrl: string,
-  apiKey: string,
-  path: string,
-): Promise<{ ok: boolean; status: number; data: T[] | null; error?: string }> {
-  try {
-    const cleanBase = baseUrl.replace(/\/+$/, "");
-    const res = await fetch(`${cleanBase}/rest/v1/${path}`, {
-      headers: {
-        apikey: apiKey,
-        Authorization: `Bearer ${apiKey}`,
-        Accept: "application/json",
-      },
-      cache: "no-store",
-    });
-
-    if (!res.ok) {
-      const text = await res.text();
-      return { ok: false, status: res.status, data: null, error: text };
-    }
-    const json = (await res.json()) as T[];
-    return { ok: true, status: res.status, data: json };
-  } catch (err) {
-    return {
-      ok: false,
-      status: 0,
-      data: null,
-      error: err instanceof Error ? err.message : "Network error",
-    };
-  }
-}
-
-async function fetchSupabaseRestAll<T>(
-  baseUrl: string,
-  apiKey: string,
-  basePath: string,
-  pageSize = 1000,
-  maxRows = 5000,
-): Promise<{ ok: boolean; status: number; data: T[] | null; error?: string }> {
-  const all: T[] = [];
-  let offset = 0;
-  let lastStatus = 200;
-
-  while (offset < maxRows) {
-    const sep = basePath.includes("?") ? "&" : "?";
-    const res = await fetchSupabaseRest<T>(
-      baseUrl,
-      apiKey,
-      `${basePath}${sep}limit=${pageSize}&offset=${offset}`,
-    );
-    if (!res.ok || !res.data) {
-      if (offset === 0) return res;
-      break;
-    }
-    lastStatus = res.status;
-    all.push(...res.data);
-    if (res.data.length < pageSize) break;
-    offset += pageSize;
-  }
-
-  return { ok: true, status: lastStatus, data: all };
 }
 
 function toUsdBase(
@@ -184,6 +198,11 @@ export async function extractMerchandiseLive(
       transactions: [],
       customers: [],
       suppliers: [],
+      shipments: [],
+      returns: [],
+      supplierPos: [],
+      inventoryMovements: [],
+      orderStatusEvents: [],
       ordersLiveAccessible: false,
       qualityLogs: [
         {
@@ -206,15 +225,11 @@ export async function extractMerchandiseLive(
       url,
       key,
       "products?select=id,slug,name,series,series_slug,price,category,images,tag,sizes,description,materials,department,is_active,sku,created_at,updated_at&order=id.asc",
-      1000,
-      3000,
     ),
     fetchSupabaseRestAll<MerchVariantRow>(
       url,
       key,
       "product_variants?select=id,product_id,size,stock,reserved_stock,created_at,updated_at&order=id.asc",
-      1000,
-      3000,
     ),
   ]);
 
@@ -226,6 +241,11 @@ export async function extractMerchandiseLive(
       transactions: [],
       customers: [],
       suppliers: [],
+      shipments: [],
+      returns: [],
+      supplierPos: [],
+      inventoryMovements: [],
+      orderStatusEvents: [],
       ordersLiveAccessible: false,
       qualityLogs: [
         {
@@ -335,8 +355,20 @@ export async function extractMerchandiseLive(
     });
   }
 
-  // Attempt live orders/order_items/profiles/supplier_registry (requires service_role or admin JWT)
-  const [ordersRes, orderItemsRes, profilesRes, suppliersRes] = await Promise.all([
+  // Attempt live orders/order_items/profiles/supplier_registry + operational tables (requires service_role or admin JWT)
+  const [
+    ordersRes,
+    orderItemsRes,
+    profilesRes,
+    suppliersRes,
+    poRes,
+    poLinesRes,
+    receiptsRes,
+    shipmentsRes,
+    returnsRes,
+    invMovRes,
+    statusHistRes,
+  ] = await Promise.all([
     fetchSupabaseRestAll<MerchOrderRow>(
       url,
       key,
@@ -345,24 +377,79 @@ export async function extractMerchandiseLive(
     fetchSupabaseRestAll<MerchOrderItemRow>(
       url,
       key,
-      "order_items?select=id,order_id,product_id,product_name,unit_price,quantity,selected_size,created_at&order=created_at.desc",
+      "order_items?select=id,order_id,product_id,product_variant_id,product_name,unit_price,quantity,selected_size,created_at&order=created_at.desc",
     ),
     fetchSupabaseRestAll<MerchProfileRow>(
       url,
       key,
       "profiles?select=id,full_name,role,created_at&order=created_at.desc",
-      1000,
-      3000,
     ),
-    fetchSupabaseRest<MerchSupplierRow>(
+    fetchSupabaseRestAll<MerchSupplierRow>(
       url,
       key,
-      "supplier_registry?select=id,legal_name,contact_email,verification_status&limit=100",
+      "supplier_registry?select=id,legal_name,contact_email,verification_status&order=id.asc",
+    ),
+    fetchSupabaseRestAll<MerchPoRow>(
+      url,
+      key,
+      "supplier_purchase_orders?select=id,purchase_order_number,supplier_id,status,ordered_at,expected_on&order=ordered_at.desc",
+    ),
+    fetchSupabaseRestAll<MerchPoLineRow>(
+      url,
+      key,
+      "supplier_purchase_order_lines?select=id,purchase_order_id,product_variant_id,quantity_ordered,unit_cost_php",
+    ),
+    fetchSupabaseRestAll<MerchReceiptRow>(
+      url,
+      key,
+      "supplier_receipts?select=id,purchase_order_id,received_at",
+    ),
+    fetchSupabaseRestAll<MerchShipmentRow>(
+      url,
+      key,
+      "shipments?select=id,order_id,carrier,tracking_number,status,shipped_at,delivered_at,created_at&order=created_at.desc",
+    ),
+    fetchSupabaseRestAll<MerchReturnRow>(
+      url,
+      key,
+      "returns?select=id,order_id,reason,status,refund_amount,restock,created_at&order=created_at.desc",
+    ),
+    fetchSupabaseRestAll<MerchInvMovementRow>(
+      url,
+      key,
+      "inventory_movements?select=id,product_variant_id,movement_type,quantity_change,reference_type,reason,created_at&order=created_at.desc",
+    ),
+    fetchSupabaseRestAll<MerchOrderHistoryRow>(
+      url,
+      key,
+      "order_status_history?select=id,order_id,from_status,to_status,from_payment_status,to_payment_status,reason,created_at&order=created_at.desc",
     ),
   ]);
 
   const rawSuppliers =
     suppliersRes.ok && suppliersRes.data ? suppliersRes.data : [];
+  const rawPos = poRes.ok && poRes.data ? poRes.data : [];
+  const rawPoLines = poLinesRes.ok && poLinesRes.data ? poLinesRes.data : [];
+  const rawReceipts = receiptsRes.ok && receiptsRes.data ? receiptsRes.data : [];
+  const rawShipments = shipmentsRes.ok && shipmentsRes.data ? shipmentsRes.data : [];
+  const rawReturns = returnsRes.ok && returnsRes.data ? returnsRes.data : [];
+  const rawInvMovs = invMovRes.ok && invMovRes.data ? invMovRes.data : [];
+  const rawStatusHist =
+    statusHistRes.ok && statusHistRes.data ? statusHistRes.data : [];
+
+  const unitCostUsdByVariant = new Map<string, number>();
+  const poTotalCostUsd = new Map<string, number>();
+  for (const l of rawPoLines) {
+    const costUsd = toUsdBase(l.unit_cost_php, "PHP");
+    if (l.product_variant_id && costUsd > 0) {
+      unitCostUsdByVariant.set(l.product_variant_id, costUsd);
+    }
+    poTotalCostUsd.set(
+      l.purchase_order_id,
+      (poTotalCostUsd.get(l.purchase_order_id) ?? 0) +
+        costUsd * Number(l.quantity_ordered ?? 0),
+    );
+  }
 
   const rawOrders = ordersRes.ok && ordersRes.data ? ordersRes.data : [];
   const rawProfiles = profilesRes.ok && profilesRes.data ? profilesRes.data : [];
@@ -421,6 +508,9 @@ export async function extractMerchandiseLive(
         ? productMap.get(item.product_id)
         : undefined;
       const unitUsd = toUsdBase(item.unit_price, ord.currency || "PHP");
+      const unitCostUsd = item.product_variant_id
+        ? unitCostUsdByVariant.get(item.product_variant_id)
+        : undefined;
       const qty = Number(item.quantity ?? 1);
       transactions.push({
         id: item.id,
@@ -434,6 +524,7 @@ export async function extractMerchandiseLive(
         productName: `${item.product_name} (${item.selected_size})`,
         quantity: qty,
         unitPriceUsd: unitUsd,
+        unitCostUsd,
         totalAmountUsd: Number((unitUsd * qty).toFixed(2)),
         paymentMethod: ord.payment_method || "card",
         paymentStatus: mapMerchPayStatus(ord.payment_status),
@@ -566,6 +657,110 @@ export async function extractMerchandiseLive(
     });
   }
 
+  const orderNumberById = new Map(rawOrders.map((o) => [o.id, o.order_number]));
+  const orderCreatedById = new Map(rawOrders.map((o) => [o.id, o.created_at]));
+  const supplierNameById = new Map(rawSuppliers.map((s) => [s.id, s.legal_name]));
+  const receiptByPoId = new Map(rawReceipts.map((r) => [r.purchase_order_id, r]));
+  const variantById = new Map(variants.map((v) => [v.id.replace(/^merch-var-/, ""), v]));
+
+  const shipments: ShipmentRecord[] = rawShipments.map((sh) => {
+    const ordCreated = orderCreatedById.get(sh.order_id) || sh.created_at;
+    const shippedMs = sh.shipped_at ? new Date(sh.shipped_at).getTime() : NaN;
+    const delivMs = sh.delivered_at ? new Date(sh.delivered_at).getTime() : NaN;
+    const ordMs = ordCreated ? new Date(ordCreated).getTime() : NaN;
+    const waitDaysTotal =
+      Number.isFinite(ordMs) && Number.isFinite(delivMs) && delivMs >= ordMs
+        ? Number(((delivMs - ordMs) / 86400000).toFixed(1))
+        : null;
+    const transitDays =
+      Number.isFinite(shippedMs) && Number.isFinite(delivMs) && delivMs >= shippedMs
+        ? Number(((delivMs - shippedMs) / 86400000).toFixed(1))
+        : null;
+    return {
+      id: sh.id,
+      orgSlug: "merchandise",
+      orderId: sh.order_id,
+      orderNumber: orderNumberById.get(sh.order_id) || sh.order_id,
+      carrier: sh.carrier || "Standard Courier",
+      trackingNumber: sh.tracking_number ?? null,
+      status: sh.status,
+      shippedAt: sh.shipped_at ?? null,
+      deliveredAt: sh.delivered_at ?? null,
+      createdAt: ordCreated,
+      waitDaysTotal,
+      transitDays,
+    };
+  });
+
+  const returns: ReturnRefundRecord[] = rawReturns.map((r) => ({
+    id: r.id,
+    orgSlug: "merchandise",
+    orderId: orderNumberById.get(r.order_id) || r.order_id,
+    reason: r.reason || "Customer Return",
+    status: r.status,
+    refundAmountUsd: toUsdBase(r.refund_amount, "PHP"),
+    restock: Boolean(r.restock),
+    createdAt: r.created_at,
+  }));
+
+  const supplierPos: SupplierPoRecord[] = rawPos.map((po) => {
+    const rec = receiptByPoId.get(po.id);
+    const orderedMs = new Date(po.ordered_at).getTime();
+    const recMs = rec ? new Date(rec.received_at).getTime() : NaN;
+    const leadDays =
+      Number.isFinite(orderedMs) && Number.isFinite(recMs) && recMs >= orderedMs
+        ? Number(((recMs - orderedMs) / 86400000).toFixed(1))
+        : null;
+    const isLate = Boolean(
+      rec &&
+        po.expected_on &&
+        new Date(rec.received_at).getTime() >
+          new Date(`${po.expected_on}T23:59:59Z`).getTime(),
+    );
+    return {
+      id: po.id,
+      orgSlug: "merchandise",
+      poNumber: po.purchase_order_number,
+      supplierName: supplierNameById.get(po.supplier_id) || "Supplier",
+      status: po.status,
+      orderedAt: po.ordered_at,
+      expectedOn: po.expected_on ?? null,
+      receivedAt: rec?.received_at ?? null,
+      leadDays,
+      isLate,
+      totalCostUsd: Number((poTotalCostUsd.get(po.id) ?? 0).toFixed(2)),
+    };
+  });
+
+  const inventoryMovements: InventoryMovementRecord[] = rawInvMovs.map((m) => {
+    const matchedVar = variantById.get(m.product_variant_id);
+    return {
+      id: m.id,
+      orgSlug: "merchandise",
+      itemRef: m.product_variant_id,
+      itemName: matchedVar
+        ? `${matchedVar.productName} (${matchedVar.sizeOrFormat})`
+        : `Variant ${m.product_variant_id.slice(0, 8)}`,
+      movementType: m.movement_type,
+      quantityChange: Number(m.quantity_change ?? 0),
+      reason: m.reason || m.reference_type,
+      createdAt: m.created_at,
+    };
+  });
+
+  const orderStatusEvents: OrderStatusEventRecord[] = rawStatusHist.map((h) => ({
+    id: h.id,
+    orgSlug: "merchandise",
+    orderId: h.order_id,
+    orderNumber: orderNumberById.get(h.order_id) || h.order_id,
+    fromStatus: h.from_status ?? null,
+    toStatus: h.to_status,
+    fromPaymentStatus: h.from_payment_status ?? null,
+    toPaymentStatus: h.to_payment_status ?? null,
+    reason: h.reason ?? null,
+    createdAt: h.created_at,
+  }));
+
   return {
     connected: true,
     products,
@@ -578,6 +773,11 @@ export async function extractMerchandiseLive(
       email: s.contact_email ?? null,
       status: s.verification_status || "active",
     })),
+    shipments,
+    returns,
+    supplierPos,
+    inventoryMovements,
+    orderStatusEvents,
     ordersLiveAccessible,
     qualityLogs,
   };

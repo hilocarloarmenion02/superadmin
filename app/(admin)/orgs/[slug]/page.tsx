@@ -162,14 +162,27 @@ export default function OrganizationDashboardPage() {
           <CardHeader className="pb-2">
             <CardDescription>
               {slug === "anime"
-                ? "Active Subscribers"
-                : "Catalog Products"}
+                ? "Subscriber Mix (Paid vs Free)"
+                : slug === "manga"
+                  ? "Format Revenue Split"
+                  : "Varianted Catalog Coverage"}
             </CardDescription>
           </CardHeader>
-          <CardContent className="text-2xl font-bold">
-            {slug === "anime"
-              ? activeSubsCount.toLocaleString()
-              : orgProducts.length.toLocaleString()}
+          <CardContent className="space-y-1">
+            <div className="text-2xl font-bold">
+              {slug === "anime"
+                ? `${snapshot.intelligence?.audienceHealth.animePaidSubs ?? activeSubsCount}/${snapshot.intelligence?.audienceHealth.animeTotalSubs ?? activeSubsCount} Paid`
+                : slug === "manga"
+                  ? `${money(snapshot.intelligence?.audienceHealth.mangaPrintRevUsd ?? 0)} Print`
+                  : `${snapshot.intelligence?.supplyHealth.trackedVariantProducts ?? 0}/${orgProducts.length}`}
+            </div>
+            <p className="text-xs text-muted-foreground">
+              {slug === "anime"
+                ? `${money(snapshot.intelligence?.audienceHealth.animeApprovedPayUsd ?? 0)} approved receipts • ${snapshot.intelligence?.audienceHealth.animePendingPayCount ?? 0} pending`
+                : slug === "manga"
+                  ? `${money(snapshot.intelligence?.audienceHealth.mangaDigitalRevUsd ?? 0)} digital • ${orgProducts.length.toLocaleString()} SKUs`
+                  : `${orgVariants.length.toLocaleString()} size SKUs (${snapshot.intelligence?.supplyHealth.zeroStockVariants ?? 0} at 0)`}
+            </p>
           </CardContent>
         </Card>
 
@@ -177,17 +190,35 @@ export default function OrganizationDashboardPage() {
           <CardHeader className="pb-2">
             <CardDescription>
               {slug === "anime"
-                ? "Average Title Rating"
-                : "Total Stock Units"}
+                ? "Catalog Rating & Depth"
+                : slug === "manga"
+                  ? "Operating Costs & Refunds"
+                  : "Order Wait Time & PO Lead"}
             </CardDescription>
           </CardHeader>
-          <CardContent className="text-2xl font-bold">
-            {slug === "anime"
-              ? `${(
-                  orgEngagement.reduce((s, e) => s + e.rating, 0) /
-                  Math.max(orgEngagement.filter((e) => e.rating > 0).length, 1)
-                ).toFixed(2)} / 10`
-              : totalStock.toLocaleString()}
+          <CardContent className="space-y-1">
+            <div className="text-2xl font-bold">
+              {slug === "anime"
+                ? `${(
+                    orgEngagement.reduce((s, e) => s + e.rating, 0) /
+                    Math.max(orgEngagement.filter((e) => e.rating > 0).length, 1)
+                  ).toFixed(2)} / 10`
+                : slug === "manga"
+                  ? money(
+                      (snapshot.ops?.operatingExpenses ?? []).reduce(
+                        (s, e) => s + e.amountUsd,
+                        0,
+                      ),
+                    )
+                  : `${(snapshot.intelligence?.supplyHealth.avgDeliveryWaitDays ?? 0).toFixed(1)}d Wait`}
+            </div>
+            <p className="text-xs text-muted-foreground">
+              {slug === "anime"
+                ? `${orgEngagement.filter((e) => e.rating > 0).length}/${orgProducts.length} titles rated`
+                : slug === "manga"
+                  ? `${snapshot.ops?.operatingExpenses.length ?? 0} expense entries • ${(snapshot.ops?.returnsRefunds ?? []).filter((r) => r.orgSlug === "manga").length} refunds`
+                  : `${(snapshot.intelligence?.supplyHealth.avgTransitDays ?? 0).toFixed(1)}d transit • ${(snapshot.intelligence?.supplyHealth.avgSupplierLeadDays ?? 0).toFixed(1)}d PO lead`}
+            </p>
           </CardContent>
         </Card>
 
@@ -197,21 +228,167 @@ export default function OrganizationDashboardPage() {
               {slug === "anime"
                 ? "Streaming Titles & Episodes"
                 : slug === "manga"
-                  ? "Series Follows"
-                  : "Size Variants"}
+                  ? "Reader Follows & Engagement"
+                  : "Returns & Supplier SLA"}
             </CardDescription>
           </CardHeader>
-          <CardContent className="text-2xl font-bold">
-            {slug === "anime"
-              ? `${orgProducts.length} / ${orgEngagement.reduce((s, e) => s + e.episodeOrChapterCount, 0)} ep`
-              : slug === "manga"
-                ? orgEngagement
-                    .reduce((s, e) => s + e.followsOrFavorites, 0)
-                    .toLocaleString()
-                : orgVariants.length.toLocaleString()}
+          <CardContent className="space-y-1">
+            <div className="text-2xl font-bold">
+              {slug === "anime"
+                ? `${orgProducts.length} / ${orgEngagement.reduce((s, e) => s + e.episodeOrChapterCount, 0)} ep`
+                : slug === "manga"
+                  ? orgEngagement
+                      .reduce((s, e) => s + e.followsOrFavorites, 0)
+                      .toLocaleString()
+                  : money(
+                      (snapshot.ops?.returnsRefunds ?? [])
+                        .filter((r) => r.orgSlug === "merchandise")
+                        .reduce((s, r) => s + r.refundAmountUsd, 0),
+                    )}
+            </div>
+            <p className="text-xs text-muted-foreground">
+              {slug === "anime"
+                ? "Episodic streams linked to Loxada IPs"
+                : slug === "manga"
+                  ? `${orgEngagement.length} series tracked • ${totalStock.toLocaleString()} print stock`
+                  : `${(snapshot.ops?.returnsRefunds ?? []).filter((r) => r.orgSlug === "merchandise").length} returns • ${snapshot.intelligence?.supplyHealth.activePoSuppliers ?? 0}/${snapshot.intelligence?.supplyHealth.totalRegisteredSuppliers ?? 0} PO suppliers`}
+            </p>
           </CardContent>
         </Card>
       </div>
+
+      {/* Org-Specific Executive Diagnostic Section */}
+      {slug === "manga" && (
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+          <Card>
+            <CardHeader className="pb-3">
+              <CardTitle className="text-base">
+                Manga Operating Expense Breakdown
+              </CardTitle>
+              <CardDescription>
+                Actual operating costs (`operating_expenses`) deducted against gross sales
+              </CardDescription>
+            </CardHeader>
+            <CardContent className="space-y-2 text-xs">
+              {(snapshot.intelligence?.audienceHealth.opExBreakdown ?? []).map(
+                (row) => (
+                  <div
+                    key={row.category}
+                    className="flex justify-between border-b last:border-0 pb-1.5"
+                  >
+                    <span className="font-medium">{row.category}</span>
+                    <span className="font-mono font-semibold">
+                      {money(row.amountUsd)}
+                    </span>
+                  </div>
+                ),
+              )}
+            </CardContent>
+          </Card>
+
+          <Card>
+            <CardHeader className="pb-3">
+              <CardTitle className="text-base">
+                Top IP Merchandising Gaps
+              </CardTitle>
+              <CardDescription>
+                High-follow Manga series without Merch apparel/collectibles yet
+              </CardDescription>
+            </CardHeader>
+            <CardContent className="space-y-2 text-xs">
+              {(snapshot.intelligence?.franchiseCoverage ?? [])
+                .filter((f) => f.mangaFollows > 0)
+                .slice(0, 5)
+                .map((f) => (
+                  <div
+                    key={f.franchise}
+                    className="rounded-lg border p-2.5 flex items-center justify-between gap-2"
+                  >
+                    <div className="min-w-0">
+                      <div className="font-semibold truncate">{f.franchise}</div>
+                      <div className="text-[11px] text-muted-foreground truncate">
+                        {f.gapNote}
+                      </div>
+                    </div>
+                    <Badge variant="outline" className="shrink-0 font-mono">
+                      {f.mangaFollows} follows
+                    </Badge>
+                  </div>
+                ))}
+            </CardContent>
+          </Card>
+        </div>
+      )}
+
+      {slug === "merchandise" && (
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+          <Card>
+            <CardHeader className="pb-3">
+              <CardTitle className="text-base">
+                Fulfillment Speed &amp; Supplier Concentration
+              </CardTitle>
+              <CardDescription>
+                Order-to-delivery SLA (`shipments`) and purchase order reliance (`supplier_purchase_orders`)
+              </CardDescription>
+            </CardHeader>
+            <CardContent className="space-y-2 text-xs">
+              <div className="flex justify-between border-b pb-2">
+                <span className="text-muted-foreground">Avg Order Delivery Wait</span>
+                <span className="font-mono font-semibold">
+                  {(snapshot.intelligence?.supplyHealth.avgDeliveryWaitDays ?? 0).toFixed(1)} days (Transit{" "}
+                  {(snapshot.intelligence?.supplyHealth.avgTransitDays ?? 0).toFixed(1)}d)
+                </span>
+              </div>
+              <div className="flex justify-between border-b pb-2">
+                <span className="text-muted-foreground">Supplier PO Lead &amp; On-Time SLA</span>
+                <span className="font-mono font-semibold">
+                  {(snapshot.intelligence?.supplyHealth.avgSupplierLeadDays ?? 0).toFixed(1)}d (
+                  {snapshot.intelligence?.supplyHealth.onTimePoPct ?? 100}% on-time across{" "}
+                  {snapshot.intelligence?.supplyHealth.totalPos ?? 0} POs)
+                </span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-muted-foreground">Catalog Size-Variant Tracking</span>
+                <span className="font-mono font-semibold">
+                  {snapshot.intelligence?.supplyHealth.trackedVariantProducts ?? 0} /{" "}
+                  {snapshot.intelligence?.supplyHealth.totalMerchProducts ?? orgProducts.length}{" "}
+                  products varianted
+                </span>
+              </div>
+            </CardContent>
+          </Card>
+
+          <Card>
+            <CardHeader className="pb-3">
+              <CardTitle className="text-base">
+                Recent Merchandise Returns &amp; Refunds
+              </CardTitle>
+              <CardDescription>
+                Returned orders reducing net revenue (`returns`)
+              </CardDescription>
+            </CardHeader>
+            <CardContent className="space-y-2 text-xs">
+              {(snapshot.ops?.returnsRefunds ?? [])
+                .filter((r) => r.orgSlug === "merchandise")
+                .slice(0, 5)
+                .map((r) => (
+                  <div
+                    key={r.id}
+                    className="flex items-center justify-between border-b last:border-0 pb-1.5"
+                  >
+                    <div className="min-w-0">
+                      <span className="font-mono font-medium">{r.orderId}</span>
+                      <span className="text-muted-foreground"> • {r.reason}</span>
+                    </div>
+                    <span className="font-mono font-semibold text-rose-600 dark:text-rose-400">
+                      -{money(r.refundAmountUsd)}
+                    </span>
+                  </div>
+                ))}
+            </CardContent>
+          </Card>
+        </div>
+      )}
 
       {/* Anime Subscription Plans + Payment Requests */}
       {slug === "anime" && (

@@ -1,19 +1,24 @@
 import { maskSecret } from "@/lib/crypto";
 import { runLoxadaEtlPipeline } from "@/lib/dw/etl";
+import { computeWholeLoxadaIntelligence } from "@/lib/dw/intelligence";
 import {
   computeAssociationRules,
   computeSalesForecast,
   generateLivePrescriptiveDecisions,
 } from "@/lib/dw/mining";
+import { loadSnapshotFromWarehouse } from "@/lib/dw/warehouse-reader";
 import { createClient } from "@/lib/supabase/server";
 import {
   AuditLogRecord,
+  BronzeTableStat,
+  EtlRunRecord,
   LoxadaWorkspaceSnapshot,
   OrganizationRecord,
   PrescriptiveDecision,
   StaffUserRecord,
   SystemSettings,
 } from "@/lib/types";
+import { cookies } from "next/headers";
 
 const DEFAULT_SETTINGS: SystemSettings = {
   id: "global",
@@ -358,9 +363,150 @@ export async function getWorkspaceSnapshot(): Promise<LoxadaWorkspaceSnapshot> {
     schemaMigrated = false;
   }
 
-  const etlBundle = await runLoxadaEtlPipeline(organizations, "manual", false);
+  const cookieStore = await cookies().catch(() => null);
+  const requestedMode: "warehouse" | "live" =
+    cookieStore?.get("loxada_data_mode")?.value === "live"
+      ? "live"
+      : "warehouse";
 
-  let mergedProducts = etlBundle.products;
+  const dwTableNames = [
+    "dim_organization",
+    "dim_time",
+    "dim_user",
+    "dim_category",
+    "dim_title",
+    "dim_product",
+    "dim_supplier",
+    "fact_sales",
+    "fact_subs",
+    "fact_inventory_snapshot",
+    "fact_engagement",
+  ] as const;
+
+  const dbTableCounts: Record<string, number> = {};
+  let bronzeMigrated = false;
+  let bronzeTables: BronzeTableStat[] = [];
+  let bronzeHistoryCount = 0;
+  let recentChanges: { table: string; count: number }[] = [];
+  let scdRowsRaw: Array<{
+    product_key: number;
+    natural_product_id: string;
+    product_name: string;
+    category: string;
+    unit_price: number | string;
+    effective_from: string;
+    effective_to: string | null;
+    is_current: boolean;
+  }> = [];
+
+  if (schemaMigrated) {
+    try {
+      const [countResults, scdRes, bronzeStatsRes, historyCountRes, recentHistRes] =
+        await Promise.all([
+          Promise.all(
+            dwTableNames.map(async (tbl) => {
+              const { count } = await supabase
+                .from(tbl)
+                .select("*", { count: "exact", head: true });
+              return [tbl, count ?? 0] as const;
+            }),
+          ),
+          supabase
+            .from("dim_product")
+            .select(
+              "product_key, natural_product_id, product_name, category, unit_price, effective_from, effective_to, is_current",
+            )
+            .order("effective_from", { ascending: false })
+            .limit(30),
+          supabase.rpc("get_bronze_mirror_stats"),
+          supabase
+            .from("dw_raw_change_history")
+            .select("*", { count: "exact", head: true }),
+          supabase
+            .from("dw_raw_change_history")
+            .select("source_schema, table_name")
+            .order("recorded_at", { ascending: false })
+            .limit(200),
+        ]);
+
+      for (const [tbl, cnt] of countResults) {
+        dbTableCounts[tbl] = cnt;
+      }
+      if (scdRes.data) scdRowsRaw = scdRes.data;
+      if (!bronzeStatsRes.error && Array.isArray(bronzeStatsRes.data)) {
+        bronzeMigrated = true;
+        bronzeTables = bronzeStatsRes.data.map(
+          (b: {
+            source_schema: "src_manga" | "src_anime" | "src_merch";
+            table_name: string;
+            row_count: number;
+          }) => ({
+            sourceSchema: b.source_schema,
+            tableName: b.table_name,
+            rowCount: Number(b.row_count ?? 0),
+          }),
+        );
+      }
+      if (!historyCountRes.error && historyCountRes.count !== null) {
+        bronzeHistoryCount = historyCountRes.count;
+      }
+      if (recentHistRes.data && recentHistRes.data.length > 0) {
+        const chMap = new Map<string, number>();
+        for (const h of recentHistRes.data) {
+          const lbl = `${h.source_schema}.${h.table_name}`;
+          chMap.set(lbl, (chMap.get(lbl) ?? 0) + 1);
+        }
+        recentChanges = Array.from(chMap.entries())
+          .map(([table, count]) => ({ table, count }))
+          .sort((a, b) => b.count - a.count)
+          .slice(0, 6);
+      }
+    } catch {
+      // Ignore optional Bronze/DW stats read failures
+    }
+  }
+
+  const dwAvailable =
+    schemaMigrated &&
+    bronzeMigrated &&
+    (dbTableCounts.fact_sales ?? 0) > 0 &&
+    (dbTableCounts.dim_product ?? 0) > 0;
+  const activeMode: "warehouse" | "live" =
+    requestedMode === "warehouse" && dwAvailable ? "warehouse" : "live";
+
+  const warehouseData =
+    activeMode === "warehouse"
+      ? await loadSnapshotFromWarehouse(supabase, organizations)
+      : null;
+
+  const liveBundle =
+    warehouseData === null || warehouseData.transactions.length === 0
+      ? await runLoxadaEtlPipeline(organizations, "manual", false)
+      : null;
+
+  const effectiveMode: "warehouse" | "live" = liveBundle ? "live" : "warehouse";
+
+  const baseData = liveBundle
+    ? {
+        products: liveBundle.products,
+        variants: liveBundle.variants,
+        transactions: liveBundle.transactions,
+        customers: liveBundle.customers,
+        engagementFacts: liveBundle.engagementFacts,
+        subscriptionFacts: liveBundle.subscriptionFacts,
+        ops: liveBundle.ops,
+        suppliersCount: liveBundle.suppliersCount,
+      }
+    : {
+        ...warehouseData!,
+        suppliersCount: dbTableCounts.dim_supplier || 6,
+      };
+
+  const activeOrgSlugs = new Set(
+    organizations.filter((o) => o.status !== "inactive").map((o) => o.slug),
+  );
+
+  let mergedProducts = baseData.products;
   if (schemaMigrated) {
     try {
       const { data: stgRows } = await supabase
@@ -373,6 +519,7 @@ export async function getWorkspaceSnapshot(): Promise<LoxadaWorkspaceSnapshot> {
         );
         const orgNameMap = new Map(organizations.map((o) => [o.slug, o.name]));
         for (const row of stgRows) {
+          if (!activeOrgSlugs.has(String(row.organization_slug))) continue;
           const k = `${row.organization_slug}:${row.external_product_id}`;
           if (!liveIds.has(k)) {
             mergedProducts = [
@@ -420,7 +567,28 @@ export async function getWorkspaceSnapshot(): Promise<LoxadaWorkspaceSnapshot> {
     ];
   }
 
-  let etlRuns = [etlBundle.run];
+  const fallbackRun: EtlRunRecord = liveBundle?.run ?? {
+    id: `dw-snapshot-${Date.now()}`,
+    triggerMode: "manual",
+    status: "completed",
+    recordsExtracted: mergedProducts.length + baseData.transactions.length,
+    recordsCleansed: 0,
+    recordsLoaded: baseData.transactions.length,
+    qualityScore: 100,
+    startedAt: new Date().toISOString(),
+    finishedAt: new Date().toISOString(),
+    logs: [],
+    reconciliation: {
+      sourceTotalUsd: 0,
+      warehouseLoadedUsd: 0,
+      varianceUsd: 0,
+      merchLiveProductsCount: mergedProducts.filter(
+        (p) => p.orgSlug === "merchandise",
+      ).length,
+    },
+  };
+
+  let etlRuns: EtlRunRecord[] = [fallbackRun];
   if (schemaMigrated) {
     try {
       const { data: runRows } = await supabase
@@ -453,26 +621,93 @@ export async function getWorkspaceSnapshot(): Promise<LoxadaWorkspaceSnapshot> {
             : [],
           reconciliation:
             (r.summary as LoxadaWorkspaceSnapshot["etlRuns"][0]["reconciliation"]) ||
-            etlBundle.run.reconciliation,
+            fallbackRun.reconciliation,
         }));
       }
     } catch {
-      // keep live run
+      // keep fallback run
     }
   }
 
   const forecast = computeSalesForecast(
-    etlBundle.transactions,
-    etlBundle.subscriptionFacts,
+    baseData.transactions,
+    baseData.subscriptionFacts,
   );
-  const associationRules = computeAssociationRules(etlBundle.transactions);
+  const associationRules = computeAssociationRules(baseData.transactions);
 
-  // Merge live threshold-generated decisions with any persisted user statuses
+  const tableCounts: Record<string, number> = {
+    dim_organization: organizations.length,
+    dim_time: new Set(
+      baseData.transactions.map((t) => t.txDate.slice(0, 10)),
+    ).size,
+    dim_user: baseData.customers.length,
+    dim_category: new Set(mergedProducts.map((p) => p.category)).size,
+    dim_title: new Set(mergedProducts.map((p) => p.seriesTitle)).size,
+    dim_product: mergedProducts.length,
+    dim_supplier: baseData.suppliersCount,
+    fact_sales: baseData.transactions.length,
+    fact_subs: baseData.subscriptionFacts.length,
+    fact_inventory_snapshot: mergedProducts.filter(
+      (p) => p.orgSlug === "manga" || p.orgSlug === "merchandise",
+    ).length,
+    fact_engagement: baseData.engagementFacts.length,
+  };
+  for (const tbl of dwTableNames) {
+    if ((dbTableCounts[tbl] ?? 0) > 0) tableCounts[tbl] = dbTableCounts[tbl];
+  }
+
+  const scdHistory: LoxadaWorkspaceSnapshot["dwStats"]["scdHistory"] =
+    scdRowsRaw.length > 0
+      ? scdRowsRaw.map((r) => ({
+          productKey: r.product_key,
+          naturalProductId: r.natural_product_id,
+          productName: r.product_name,
+          category: r.category,
+          unitPriceUsd: Number(r.unit_price),
+          effectiveFrom: r.effective_from,
+          effectiveTo: r.effective_to,
+          isCurrent: Boolean(r.is_current),
+        }))
+      : mergedProducts.slice(0, 8).map((p, idx) => ({
+          productKey: idx + 1,
+          naturalProductId: p.externalId,
+          productName: p.name,
+          category: p.category,
+          unitPriceUsd: p.priceUsd,
+          effectiveFrom: p.updatedAt,
+          effectiveTo: null,
+          isCurrent: true,
+        }));
+
+  const intelligence = computeWholeLoxadaIntelligence({
+    dataMode: effectiveMode,
+    dwAvailable,
+    organizations,
+    products: mergedProducts,
+    variants: baseData.variants,
+    transactions: baseData.transactions,
+    customers: baseData.customers,
+    engagementFacts: baseData.engagementFacts,
+    subscriptionFacts: baseData.subscriptionFacts,
+    ops: baseData.ops,
+    scdHistory,
+    bronzeHistoryCount,
+    recentChanges,
+    latestRunAt: etlRuns[0]?.finishedAt ?? null,
+  });
+
+  // Merge live threshold-generated decisions with any persisted user statuses (suppressing obsolete live-* rows)
   const liveGeneratedDecisions = generateLivePrescriptiveDecisions(
-    etlBundle.variants,
-    etlBundle.transactions,
-    etlBundle.subscriptionFacts,
-    etlBundle.engagementFacts,
+    baseData.variants,
+    baseData.transactions,
+    baseData.subscriptionFacts,
+    baseData.engagementFacts,
+    {
+      products: mergedProducts,
+      returnsRefunds: baseData.ops.returnsRefunds,
+      supplierPos: baseData.ops.supplierPos,
+      crossOrgOverlapCount: intelligence.audienceHealth.crossOrgOverlapCount,
+    },
   );
   const savedDecisionById = new Map(decisions.map((d) => [d.id, d]));
   const mergedDecisions: PrescriptiveDecision[] = liveGeneratedDecisions.map(
@@ -487,94 +722,14 @@ export async function getWorkspaceSnapshot(): Promise<LoxadaWorkspaceSnapshot> {
     },
   );
   for (const saved of decisions) {
-    if (!mergedDecisions.some((d) => d.id === saved.id)) {
+    if (
+      !saved.id.startsWith("live-") &&
+      !mergedDecisions.some((d) => d.id === saved.id)
+    ) {
       mergedDecisions.push(saved);
     }
   }
   decisions = mergedDecisions;
-
-  const dwTableNames = [
-    "dim_organization",
-    "dim_time",
-    "dim_user",
-    "dim_category",
-    "dim_title",
-    "dim_product",
-    "dim_supplier",
-    "fact_sales",
-    "fact_subs",
-    "fact_inventory_snapshot",
-    "fact_engagement",
-  ] as const;
-
-  const tableCounts: Record<string, number> = {
-    dim_organization: organizations.length,
-    dim_time: new Set(
-      etlBundle.transactions.map((t) => t.txDate.slice(0, 10)),
-    ).size,
-    dim_user: etlBundle.customers.length,
-    dim_category: new Set(mergedProducts.map((p) => p.category)).size,
-    dim_title: new Set(mergedProducts.map((p) => p.seriesTitle)).size,
-    dim_product: mergedProducts.length,
-    dim_supplier: etlBundle.suppliersCount,
-    fact_sales: etlBundle.transactions.length,
-    fact_subs: etlBundle.subscriptionFacts.length,
-    fact_inventory_snapshot: mergedProducts.filter(
-      (p) => p.orgSlug === "manga" || p.orgSlug === "merchandise",
-    ).length,
-    fact_engagement: etlBundle.engagementFacts.length,
-  };
-
-  let scdHistory: LoxadaWorkspaceSnapshot["dwStats"]["scdHistory"] =
-    mergedProducts.slice(0, 8).map((p, idx) => ({
-      productKey: idx + 1,
-      naturalProductId: p.externalId,
-      productName: p.name,
-      category: p.category,
-      unitPriceUsd: p.priceUsd,
-      effectiveFrom: p.updatedAt,
-      effectiveTo: null,
-      isCurrent: true,
-    }));
-
-  if (schemaMigrated) {
-    try {
-      const countResults = await Promise.all(
-        dwTableNames.map(async (tbl) => {
-          const { count } = await supabase
-            .from(tbl)
-            .select("*", { count: "exact", head: true });
-          return [tbl, count ?? 0] as const;
-        }),
-      );
-      for (const [tbl, cnt] of countResults) {
-        if (cnt > 0) tableCounts[tbl] = cnt;
-      }
-
-      const { data: scdRows } = await supabase
-        .from("dim_product")
-        .select(
-          "product_key, natural_product_id, product_name, category, unit_price, effective_from, effective_to, is_current",
-        )
-        .order("effective_from", { ascending: false })
-        .limit(15);
-
-      if (scdRows && scdRows.length > 0) {
-        scdHistory = scdRows.map((r) => ({
-          productKey: r.product_key,
-          naturalProductId: r.natural_product_id,
-          productName: r.product_name,
-          category: r.category,
-          unitPriceUsd: Number(r.unit_price),
-          effectiveFrom: r.effective_from,
-          effectiveTo: r.effective_to,
-          isCurrent: Boolean(r.is_current),
-        }));
-      }
-    } catch {
-      // Keep computed counts
-    }
-  }
 
   return {
     schemaMigrated,
@@ -582,11 +737,13 @@ export async function getWorkspaceSnapshot(): Promise<LoxadaWorkspaceSnapshot> {
     settings,
     organizations,
     products: mergedProducts,
-    variants: etlBundle.variants,
-    transactions: etlBundle.transactions,
-    customers: etlBundle.customers,
-    engagementFacts: etlBundle.engagementFacts,
-    subscriptionFacts: etlBundle.subscriptionFacts,
+    variants: baseData.variants,
+    transactions: baseData.transactions,
+    customers: baseData.customers,
+    engagementFacts: baseData.engagementFacts,
+    subscriptionFacts: baseData.subscriptionFacts,
+    ops: baseData.ops,
+    intelligence,
     etlRuns,
     auditLogs,
     staffUsers,
@@ -598,6 +755,9 @@ export async function getWorkspaceSnapshot(): Promise<LoxadaWorkspaceSnapshot> {
     dwStats: {
       tableCounts,
       scdHistory,
+      bronzeMigrated,
+      bronzeTables,
+      bronzeHistoryCount,
     },
   };
 }

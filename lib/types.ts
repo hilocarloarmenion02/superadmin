@@ -230,6 +230,170 @@ export interface ScdProductVersion {
   isCurrent: boolean;
 }
 
+export interface BronzeTableStat {
+  sourceSchema: "src_manga" | "src_anime" | "src_merch";
+  tableName: string;
+  rowCount: number;
+}
+
+export interface OperatingExpenseRecord {
+  id: string;
+  orgSlug: string;
+  category: string;
+  amountUsd: number;
+  expenseDate: string;
+  reference: string | null;
+}
+
+export interface ReturnRefundRecord {
+  id: string;
+  orgSlug: string;
+  orderId: string;
+  reason: string;
+  status: string;
+  refundAmountUsd: number;
+  restock: boolean;
+  createdAt: string;
+}
+
+export interface ShipmentRecord {
+  id: string;
+  orgSlug: string;
+  orderId: string;
+  orderNumber: string;
+  carrier: string;
+  trackingNumber: string | null;
+  status: string;
+  shippedAt: string | null;
+  deliveredAt: string | null;
+  createdAt: string;
+  waitDaysTotal: number | null;
+  transitDays: number | null;
+}
+
+export interface SupplierPoRecord {
+  id: string;
+  orgSlug: string;
+  poNumber: string;
+  supplierName: string;
+  status: string;
+  orderedAt: string;
+  expectedOn: string | null;
+  receivedAt: string | null;
+  leadDays: number | null;
+  isLate: boolean;
+  totalCostUsd: number;
+}
+
+export interface InventoryMovementRecord {
+  id: string;
+  orgSlug: string;
+  itemRef: string;
+  itemName: string;
+  movementType: string;
+  quantityChange: number;
+  reason: string;
+  createdAt: string;
+}
+
+export interface OrderStatusEventRecord {
+  id: string;
+  orgSlug: string;
+  orderId: string;
+  orderNumber: string;
+  fromStatus: string | null;
+  toStatus: string;
+  fromPaymentStatus: string | null;
+  toPaymentStatus: string | null;
+  reason: string | null;
+  createdAt: string;
+}
+
+export interface WholeLoxadaIntelligence {
+  dataMode: "warehouse" | "live";
+  dwAvailable: boolean;
+  waterfall: {
+    grossRealizedUsd: number;
+    cogsUsd: number;
+    opExUsd: number;
+    returnsRefundsUsd: number;
+    netProfitUsd: number;
+    netMarginPct: number;
+    cancelledLostUsd: number;
+    cancelledCount: number;
+    returnsCount: number;
+    totalOrdersCount: number;
+  };
+  topFranchisesPie: {
+    label: string;
+    valueUsd: number;
+    sharePct: number;
+  }[];
+  monthlyOps: {
+    month: string;
+    orders: number;
+    avgWaitDays: number | null;
+    avgLeadDays: number | null;
+    cancelReturnPct: number;
+    fulfilledPct: number;
+    opExAndReturnsUsd: number;
+    netProfitUsd: number;
+    statusFlag: "ok" | "warn" | "danger";
+  }[];
+  franchiseCoverage: {
+    franchise: string;
+    mangaFollows: number;
+    animeRating: number;
+    animeEpisodes: number;
+    merchRevenueUsd: number;
+    gapNote: string;
+  }[];
+  supplyHealth: {
+    trackedVariantProducts: number;
+    totalMerchProducts: number;
+    zeroStockVariants: number;
+    lowStockVariants: number;
+    activePoSuppliers: number;
+    totalRegisteredSuppliers: number;
+    avgSupplierLeadDays: number | null;
+    onTimePoPct: number | null;
+    totalPos: number;
+    avgDeliveryWaitDays: number | null;
+    avgTransitDays: number | null;
+  };
+  audienceHealth: {
+    totalPayingBuyers: number;
+    crossOrgOverlapCount: number;
+    animeTotalSubs: number;
+    animePaidSubs: number;
+    animeApprovedPayUsd: number;
+    animePendingPayCount: number;
+    mangaPrintRevUsd: number;
+    mangaDigitalRevUsd: number;
+    opExBreakdown: { category: string; amountUsd: number }[];
+  };
+  stockoutRunway: {
+    sku: string;
+    productName: string;
+    sizeOrFormat: string;
+    stock: number;
+    avgDailyUnits: number;
+    estDaysLeft: number;
+  }[];
+  priceImpacts: {
+    naturalProductId: string;
+    productName: string;
+    oldPriceUsd: number;
+    newPriceUsd: number;
+    changedAt: string;
+  }[];
+  syncDigest: {
+    latestRunAt: string | null;
+    archivedVersionsTotal: number;
+    recentChanges: { table: string; count: number }[];
+  };
+}
+
 export interface LoxadaWorkspaceSnapshot {
   schemaMigrated: boolean;
   currentUser: {
@@ -246,6 +410,15 @@ export interface LoxadaWorkspaceSnapshot {
   customers: UnifiedCustomer[];
   engagementFacts: EngagementFactRecord[];
   subscriptionFacts: SubscriptionFactRecord[];
+  ops: {
+    operatingExpenses: OperatingExpenseRecord[];
+    returnsRefunds: ReturnRefundRecord[];
+    shipments: ShipmentRecord[];
+    supplierPos: SupplierPoRecord[];
+    inventoryMovements: InventoryMovementRecord[];
+    orderStatusEvents: OrderStatusEventRecord[];
+  };
+  intelligence: WholeLoxadaIntelligence;
   etlRuns: EtlRunRecord[];
   auditLogs: AuditLogRecord[];
   staffUsers: StaffUserRecord[];
@@ -257,5 +430,8 @@ export interface LoxadaWorkspaceSnapshot {
   dwStats: {
     tableCounts: Record<string, number>;
     scdHistory: ScdProductVersion[];
+    bronzeMigrated: boolean;
+    bronzeTables: BronzeTableStat[];
+    bronzeHistoryCount: number;
   };
 }
