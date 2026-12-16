@@ -544,6 +544,7 @@ export async function extractMerchandiseLive(
         quantity: qty,
         unitPriceUsd: unitUsd,
         unitCostUsd,
+        editionOrSize: item.selected_size || "One Size",
         totalAmountUsd: Number((unitUsd * qty).toFixed(2)),
         paymentMethod: ord.payment_method || "card",
         paymentStatus: mapMerchPayStatus(ord.payment_status),

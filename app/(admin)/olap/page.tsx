@@ -16,32 +16,51 @@ import {
   computeCustomerOlapPivot,
   computeEngagementOlapPivot,
   computeOlapPivot,
+  computeOperationsOlapPivot,
   computeSubscriptionOlapPivot,
   CustOlapColDim,
   CustOlapFilter,
   CustOlapMeasure,
   CustOlapRowDim,
+  EngOlapColDim,
   EngOlapMeasure,
   EngOlapRowDim,
+  filterOlapAnimePayments,
   filterOlapCustomers,
+  filterOlapSubscriptionFacts,
   filterOlapTransactions,
+  getAnimePaymentDimValue,
   getCustDimValue,
   getOlapDimValue,
+  getSubFactDimValue,
   OlapColDim,
   OlapMeasure,
   OlapRowDim,
+  OpsOlapColDim,
+  OpsOlapDataset,
+  OpsOlapMeasure,
+  OpsOlapRowDim,
   resolveCustomerForTx,
   SubOlapColDim,
+  SubOlapFilter,
   SubOlapMeasure,
   SubOlapRowDim,
   TimeframeKey,
   validateAndNormalizeCustOlapQuery,
+  validateAndNormalizeEngOlapQuery,
   validateAndNormalizeOlapQuery,
+  validateAndNormalizeOpsOlapQuery,
+  validateAndNormalizeSubOlapQuery,
 } from "@/lib/dw/olap";
-import { Activity, Download, Info, Layers, Search, Tv, Users, X } from "lucide-react";
+import { Activity, Download, Info, Layers, Search, Truck, Tv, Users, X } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 
-type ExplorerMode = "store_sales" | "customers" | "anime_subs" | "engagement";
+type ExplorerMode =
+  | "store_sales"
+  | "customers"
+  | "anime_subs"
+  | "engagement"
+  | "operations";
 
 export default function OlapExplorerPage() {
   const { snapshot, money } = useWorkspace();
@@ -87,20 +106,52 @@ export default function OlapExplorerPage() {
 
   // Anime Subscriptions & Payments controls
   const [subMode, setSubMode] = useState<"plans" | "payments">("plans");
-  const [subRowDim, setSubRowDim] = useState<SubOlapRowDim>("plan");
-  const [subColDim, setSubColDim] = useState<SubOlapColDim>("payment_status");
+  const [subRowDim, setSubRowDim] = useState<SubOlapRowDim>("start_month");
+  const [subColDim, setSubColDim] = useState<SubOlapColDim>("plan");
   const [subMeasure, setSubMeasure] = useState<SubOlapMeasure>("active_subs");
+  const [subPlanFilter, setSubPlanFilter] = useState("all");
+  const [subStatusFilter, setSubStatusFilter] = useState("all");
+  const [subYearFilter, setSubYearFilter] = useState("all");
+  const [subMonthFilter, setSubMonthFilter] = useState("all");
 
   // Catalog & Audience Engagement controls
   const [engRowDim, setEngRowDim] = useState<EngOlapRowDim>("organization");
+  const [engColDim, setEngColDim] = useState<EngOlapColDim>("organization");
   const [engMeasure, setEngMeasure] =
     useState<EngOlapMeasure>("follows_favorites");
   const [engOrgFilter, setEngOrgFilter] = useState("all");
+
+  // Operations (Expenses, Returns & Shipments) controls
+  const [opsDataset, setOpsDataset] = useState<OpsOlapDataset>("expenses");
+  const [opsRowDim, setOpsRowDim] = useState<OpsOlapRowDim>("category");
+  const [opsColDim, setOpsColDim] = useState<OpsOlapColDim>("month");
+  const [opsMeasure, setOpsMeasure] = useState<OpsOlapMeasure>("amount_usd");
 
   const customerLookup = useMemo(
     () => buildCustomerLookup(snapshot.customers),
     [snapshot.customers],
   );
+
+  const { subYears, subMonths } = useMemo(() => {
+    const ys = new Set<string>();
+    const ms = new Set<string>();
+    for (const s of snapshot.subscriptionFacts) {
+      if (/^\d{4}-\d{2}/.test(s.startedAt)) {
+        ys.add(s.startedAt.slice(0, 4));
+        ms.add(s.startedAt.slice(0, 7));
+      }
+    }
+    for (const tx of snapshot.transactions) {
+      if (tx.orgSlug === "anime" && /^\d{4}-\d{2}/.test(tx.txDate)) {
+        ys.add(tx.txDate.slice(0, 4));
+        ms.add(tx.txDate.slice(0, 7));
+      }
+    }
+    return {
+      subYears: Array.from(ys).sort().reverse(),
+      subMonths: Array.from(ms).sort().reverse(),
+    };
+  }, [snapshot.subscriptionFacts, snapshot.transactions]);
 
   const { uniqueSignupYears, uniqueSignupMonths } = useMemo(() => {
     const ySet = new Set<string>();
@@ -155,7 +206,8 @@ export default function OlapExplorerPage() {
       nextMode === "store_sales" ||
       nextMode === "customers" ||
       nextMode === "anime_subs" ||
-      nextMode === "engagement"
+      nextMode === "engagement" ||
+      nextMode === "operations"
     ) {
       setMode(nextMode);
     }
@@ -303,37 +355,90 @@ export default function OlapExplorerPage() {
     };
   }, [snapshot.engagementFacts, engOrgFilter]);
 
+  const activeSubFilters = useMemo<SubOlapFilter>(
+    () => ({
+      plan: subPlanFilter,
+      status: subMode === "plans" ? subStatusFilter : "all",
+      payStatus: subMode === "payments" ? subStatusFilter : "all",
+      startYear: subYearFilter,
+      startMonth: subMonthFilter,
+      sortBy: "alpha",
+    }),
+    [subMode, subPlanFilter, subStatusFilter, subYearFilter, subMonthFilter],
+  );
+
+  const guardedSubQuery = useMemo(
+    () =>
+      validateAndNormalizeSubOlapQuery(
+        subMode,
+        subRowDim,
+        subColDim,
+        subMeasure,
+        activeSubFilters,
+      ),
+    [subMode, subRowDim, subColDim, subMeasure, activeSubFilters],
+  );
+
   const subPivot = useMemo(
     () =>
       computeSubscriptionOlapPivot(
         snapshot.transactions,
         snapshot.subscriptionFacts,
         subMode,
-        subRowDim,
-        subMeasure,
-        subColDim,
+        guardedSubQuery.rowDim,
+        guardedSubQuery.measure,
+        guardedSubQuery.colDim,
         snapshot.customers,
+        guardedSubQuery.filters,
       ),
     [
       snapshot.transactions,
       snapshot.subscriptionFacts,
       snapshot.customers,
       subMode,
-      subRowDim,
-      subMeasure,
-      subColDim,
+      guardedSubQuery,
     ],
+  );
+
+  const guardedEngQuery = useMemo(
+    () => validateAndNormalizeEngOlapQuery(engRowDim, engColDim, engOrgFilter),
+    [engRowDim, engColDim, engOrgFilter],
   );
 
   const engPivot = useMemo(
     () =>
       computeEngagementOlapPivot(
         snapshot.engagementFacts,
-        engRowDim,
+        guardedEngQuery.rowDim,
         engMeasure,
         engOrgFilter,
+        guardedEngQuery.colDim,
+        snapshot.products,
       ),
-    [snapshot.engagementFacts, engRowDim, engMeasure, engOrgFilter],
+    [snapshot.engagementFacts, guardedEngQuery, engMeasure, engOrgFilter, snapshot.products],
+  );
+
+  const guardedOpsQuery = useMemo(
+    () =>
+      validateAndNormalizeOpsOlapQuery(
+        opsDataset,
+        opsRowDim,
+        opsColDim,
+        opsMeasure,
+      ),
+    [opsDataset, opsRowDim, opsColDim, opsMeasure],
+  );
+
+  const opsPivot = useMemo(
+    () =>
+      computeOperationsOlapPivot(
+        snapshot.ops,
+        opsDataset,
+        guardedOpsQuery.rowDim,
+        guardedOpsQuery.colDim,
+        guardedOpsQuery.measure,
+      ),
+    [snapshot.ops, opsDataset, guardedOpsQuery],
   );
 
   const activePivot =
@@ -343,7 +448,59 @@ export default function OlapExplorerPage() {
         ? custPivot
         : mode === "anime_subs"
           ? subPivot
-          : engPivot;
+          : mode === "operations"
+            ? opsPivot
+            : engPivot;
+
+  const drillSubscriptions = useMemo(() => {
+    if (!drillCell || mode !== "anime_subs" || subMode !== "plans") return [];
+    const scoped = filterOlapSubscriptionFacts(
+      snapshot.subscriptionFacts,
+      guardedSubQuery.filters,
+    );
+    return scoped.filter((s) => {
+      if (
+        getSubFactDimValue(s, guardedSubQuery.rowDim, customerLookup) !==
+        drillCell.rowVal
+      ) {
+        return false;
+      }
+      if (drillCell.colVal !== null && guardedSubQuery.colDim !== "none") {
+        if (
+          getSubFactDimValue(s, guardedSubQuery.colDim, customerLookup) !==
+          drillCell.colVal
+        ) {
+          return false;
+        }
+      }
+      return true;
+    });
+  }, [drillCell, mode, subMode, snapshot.subscriptionFacts, guardedSubQuery, customerLookup]);
+
+  const drillAnimePayments = useMemo(() => {
+    if (!drillCell || mode !== "anime_subs" || subMode !== "payments") return [];
+    const scoped = filterOlapAnimePayments(
+      snapshot.transactions,
+      guardedSubQuery.filters,
+    );
+    return scoped.filter((tx) => {
+      if (
+        getAnimePaymentDimValue(tx, guardedSubQuery.rowDim, customerLookup) !==
+        drillCell.rowVal
+      ) {
+        return false;
+      }
+      if (drillCell.colVal !== null && guardedSubQuery.colDim !== "none") {
+        if (
+          getAnimePaymentDimValue(tx, guardedSubQuery.colDim, customerLookup) !==
+          drillCell.colVal
+        ) {
+          return false;
+        }
+      }
+      return true;
+    });
+  }, [drillCell, mode, subMode, snapshot.transactions, guardedSubQuery, customerLookup]);
 
   const drillTransactions = useMemo(() => {
     if (!drillCell || mode !== "store_sales") return [];
@@ -410,10 +567,25 @@ export default function OlapExplorerPage() {
       | "series_org"
       | "payment_month"
       | "signups_by_month"
-      | "profit_by_series",
+      | "profit_by_series"
+      | "anime_subs_month"
+      | "manga_edition",
   ) => {
     setDrillCell(null);
     setVisibleRows(50);
+
+    if (preset === "anime_subs_month") {
+      setMode("anime_subs");
+      setSubMode("plans");
+      setSubRowDim("start_month");
+      setSubColDim("plan");
+      setSubMeasure("active_subs");
+      setSubPlanFilter("all");
+      setSubStatusFilter("all");
+      setSubYearFilter("all");
+      setSubMonthFilter("all");
+      return;
+    }
 
     if (preset === "signups_by_month") {
       setMode("customers");
@@ -440,7 +612,13 @@ export default function OlapExplorerPage() {
     setSearchFilter("");
     setSortBy("value_desc");
 
-    if (preset === "customer_nov2026") {
+    if (preset === "manga_edition") {
+      setOrgFilter("manga");
+      setRowDim("edition_size");
+      setColDim("year");
+      setMeasure("revenue_usd");
+      setMonthFilter("all");
+    } else if (preset === "customer_nov2026") {
       setRowDim("customer");
       setColDim("organization");
       setMeasure("revenue_usd");
@@ -495,8 +673,23 @@ export default function OlapExplorerPage() {
       return val.toLocaleString();
     }
     if (mode === "anime_subs") {
-      if (subMeasure === "mrr_usd" || subMeasure === "payment_amount_usd") {
+      if (
+        guardedSubQuery.measure === "mrr_usd" ||
+        guardedSubQuery.measure === "payment_amount_usd"
+      ) {
         return money(val);
+      }
+      return val.toLocaleString();
+    }
+    if (mode === "operations") {
+      if (guardedOpsQuery.measure === "amount_usd") {
+        return money(val);
+      }
+      if (
+        guardedOpsQuery.measure === "avg_wait_days" ||
+        guardedOpsQuery.measure === "avg_transit_days"
+      ) {
+        return `${val.toFixed(1)}d`;
       }
       return val.toLocaleString();
     }
@@ -513,8 +706,10 @@ export default function OlapExplorerPage() {
         : mode === "customers"
           ? custRowDim
           : mode === "anime_subs"
-            ? subRowDim
-            : engRowDim,
+            ? guardedSubQuery.rowDim
+            : mode === "operations"
+              ? guardedOpsQuery.rowDim
+              : guardedEngQuery.rowDim,
       ...activePivot.cols,
       "Total",
     ];
@@ -606,10 +801,38 @@ export default function OlapExplorerPage() {
             <Activity className="h-3.5 w-3.5" />
             Catalog &amp; Audience Engagement
           </Button>
+          <Button
+            size="sm"
+            variant={mode === "operations" ? "default" : "outline"}
+            onClick={() => {
+              setMode("operations");
+              setDrillCell(null);
+            }}
+            className="gap-1.5"
+          >
+            <Truck className="h-3.5 w-3.5" />
+            Operations (OpEx, Returns &amp; Shipments)
+          </Button>
         </div>
 
         <div className="flex flex-wrap items-center gap-1.5 text-xs">
           <span className="text-muted-foreground">Quick Views:</span>
+          <Button
+            size="sm"
+            variant="ghost"
+            className="h-7 text-xs"
+            onClick={() => applyPreset("anime_subs_month")}
+          >
+            Anime Subs (Month × Plan)
+          </Button>
+          <Button
+            size="sm"
+            variant="ghost"
+            className="h-7 text-xs"
+            onClick={() => applyPreset("manga_edition")}
+          >
+            Manga Print vs Digital
+          </Button>
           <Button
             size="sm"
             variant="ghost"
@@ -634,14 +857,6 @@ export default function OlapExplorerPage() {
           >
             Gross Profit by IP
           </Button>
-          <Button
-            size="sm"
-            variant="ghost"
-            className="h-7 text-xs"
-            onClick={() => applyPreset("payment_month")}
-          >
-            Payments (2026)
-          </Button>
         </div>
       </div>
 
@@ -654,8 +869,10 @@ export default function OlapExplorerPage() {
               : mode === "customers"
                 ? "Customer Registration Cohorts, Loyalty & Spend Cube"
                 : mode === "anime_subs"
-                  ? "Anime Streaming Plans & Payment Breakdown"
-                  : "Catalog Content & Engagement Breakdown"}
+                  ? "Anime Streaming Subscriptions & Payment Requests Cube"
+                  : mode === "operations"
+                    ? "Department Operations Cube (Expenses, Returns & Shipments)"
+                    : "Catalog Content & Engagement Breakdown"}
           </CardTitle>
           <CardDescription>
             Analyzing {activePivot.cellCount.toLocaleString()} matching records
@@ -825,6 +1042,9 @@ export default function OlapExplorerPage() {
                     <option value="category" disabled={orgFilter === "anime"}>
                       Product Category {orgFilter === "anime" ? "(Manga & Merch only)" : ""}
                     </option>
+                    <option value="edition_size" disabled={orgFilter === "anime"}>
+                      Edition / Size {orgFilter === "anime" ? "(Manga & Merch only)" : ""}
+                    </option>
                     <option value="payment_method">Payment Method</option>
                     <option value="tx_status">Order / Payment Status</option>
                     <option value="year">Transaction Year</option>
@@ -903,6 +1123,15 @@ export default function OlapExplorerPage() {
                       }
                     >
                       Product Category
+                    </option>
+                    <option
+                      value="edition_size"
+                      disabled={
+                        guardedQuery.rowDim === "edition_size" ||
+                        orgFilter === "anime"
+                      }
+                    >
+                      Edition / Size
                     </option>
                     <option
                       value="signup_year"
@@ -1462,105 +1691,317 @@ export default function OlapExplorerPage() {
           )}
 
           {mode === "anime_subs" && (
-            <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
-              <div>
-                <label className="text-xs font-medium text-muted-foreground">
-                  Dataset View
-                </label>
-                <select
-                  value={subMode}
-                  onChange={(e) => {
-                    const next = e.target.value as "plans" | "payments";
-                    setSubMode(next);
-                    setSubRowDim("plan");
-                    setSubColDim("payment_status");
-                    setSubMeasure(
-                      next === "plans" ? "active_subs" : "payment_amount_usd",
-                    );
-                  }}
-                  className="mt-1 w-full rounded-md border bg-background px-3 py-2 text-sm"
-                >
-                  <option value="plans">Active Subscription Plans</option>
-                  <option value="payments">GCash &amp; Payment Requests</option>
-                </select>
+            <>
+              <div className="flex flex-wrap items-center gap-2 rounded-md border bg-muted/20 px-3 py-2 text-[11px]">
+                <span className="font-semibold text-muted-foreground">
+                  Roll-Up / Drill-Down Time Hierarchy:
+                </span>
+                {subMode === "plans"
+                  ? (
+                      [
+                        ["start_year", "Start Year"],
+                        ["start_quarter", "Start Quarter"],
+                        ["start_month", "Start Month"],
+                        ["expiry_month", "Expiry Month"],
+                        ["signup_month", "Signup Month"],
+                        ["plan", "Plan"],
+                        ["status", "Status"],
+                      ] as const
+                    ).map(([lvl, label]) => (
+                      <button
+                        key={lvl}
+                        type="button"
+                        onClick={() => {
+                          setSubRowDim(lvl);
+                          setDrillCell(null);
+                        }}
+                        className={`rounded px-2 py-0.5 cursor-pointer ${
+                          guardedSubQuery.rowDim === lvl
+                            ? "bg-primary text-primary-foreground font-semibold"
+                            : "border bg-background hover:bg-muted"
+                        }`}
+                      >
+                        {label}
+                      </button>
+                    ))
+                  : (
+                      [
+                        ["year", "Payment Year"],
+                        ["quarter", "Payment Quarter"],
+                        ["month", "Payment Month"],
+                        ["signup_month", "Signup Month"],
+                        ["plan", "Plan"],
+                        ["payment_status", "Approval Status"],
+                      ] as const
+                    ).map(([lvl, label]) => (
+                      <button
+                        key={lvl}
+                        type="button"
+                        onClick={() => {
+                          setSubRowDim(lvl);
+                          setDrillCell(null);
+                        }}
+                        className={`rounded px-2 py-0.5 cursor-pointer ${
+                          guardedSubQuery.rowDim === lvl
+                            ? "bg-primary text-primary-foreground font-semibold"
+                            : "border bg-background hover:bg-muted"
+                        }`}
+                      >
+                        {label}
+                      </button>
+                    ))}
               </div>
 
-              <div>
-                <label className="text-xs font-medium text-muted-foreground">
-                  Group Rows By (Pivot Y)
-                </label>
-                <select
-                  value={subRowDim}
-                  disabled={subMode === "plans"}
-                  onChange={(e) => setSubRowDim(e.target.value as SubOlapRowDim)}
-                  className="mt-1 w-full rounded-md border bg-background px-3 py-2 text-sm disabled:opacity-60"
-                >
-                  <option value="plan">Subscription Tier</option>
-                  {subMode === "payments" && (
-                    <>
-                      <option value="payment_status">Approval Status</option>
-                      <option value="payment_method">Payment Method</option>
-                      <option value="month">Payment Month</option>
-                      <option value="signup_month">Subscriber Signup Month</option>
-                    </>
-                  )}
-                </select>
+              <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
+                <div>
+                  <label className="text-xs font-medium text-muted-foreground">
+                    Dataset View
+                  </label>
+                  <select
+                    value={subMode}
+                    onChange={(e) => {
+                      const next = e.target.value as "plans" | "payments";
+                      setSubMode(next);
+                      setSubStatusFilter("all");
+                      setDrillCell(null);
+                      if (next === "plans") {
+                        setSubRowDim("start_month");
+                        setSubColDim("plan");
+                        setSubMeasure("active_subs");
+                      } else {
+                        setSubRowDim("month");
+                        setSubColDim("payment_status");
+                        setSubMeasure("payment_amount_usd");
+                      }
+                    }}
+                    className="mt-1 w-full rounded-md border bg-background px-3 py-2 text-sm"
+                  >
+                    <option value="plans">Active &amp; Historical Subscriptions</option>
+                    <option value="payments">GCash &amp; Payment Requests</option>
+                  </select>
+                </div>
+
+                <div>
+                  <label className="text-xs font-medium text-muted-foreground">
+                    Group Rows By (Pivot Y)
+                  </label>
+                  <select
+                    value={guardedSubQuery.rowDim}
+                    onChange={(e) => {
+                      setSubRowDim(e.target.value as SubOlapRowDim);
+                      setDrillCell(null);
+                    }}
+                    className="mt-1 w-full rounded-md border bg-background px-3 py-2 text-sm"
+                  >
+                    {subMode === "plans" ? (
+                      <>
+                        <option value="start_month">Subscription Start Month</option>
+                        <option value="start_quarter">Subscription Start Quarter</option>
+                        <option value="start_year">Subscription Start Year</option>
+                        <option value="expiry_month">Expiry / Renewal Month</option>
+                        <option value="signup_month">Subscriber Signup Month</option>
+                        <option value="plan">Subscription Tier</option>
+                        <option value="status">Subscription Status</option>
+                      </>
+                    ) : (
+                      <>
+                        <option value="month">Payment Month</option>
+                        <option value="quarter">Payment Quarter</option>
+                        <option value="year">Payment Year</option>
+                        <option value="signup_month">Subscriber Signup Month</option>
+                        <option value="plan">Subscription Tier</option>
+                        <option value="payment_status">Approval Status</option>
+                        <option value="payment_method">Payment Method</option>
+                      </>
+                    )}
+                  </select>
+                </div>
+
+                <div>
+                  <label className="text-xs font-medium text-muted-foreground">
+                    Compare Across (Pivot X)
+                  </label>
+                  <select
+                    value={guardedSubQuery.colDim}
+                    onChange={(e) => {
+                      setSubColDim(e.target.value as SubOlapColDim);
+                      setDrillCell(null);
+                    }}
+                    className="mt-1 w-full rounded-md border bg-background px-3 py-2 text-sm"
+                  >
+                    {subMode === "plans" ? (
+                      <>
+                        <option value="plan" disabled={guardedSubQuery.rowDim === "plan" || subPlanFilter !== "all"}>
+                          Subscription Tier
+                        </option>
+                        <option value="status" disabled={guardedSubQuery.rowDim === "status" || subStatusFilter !== "all"}>
+                          Subscription Status
+                        </option>
+                        <option value="start_month" disabled={guardedSubQuery.rowDim === "start_month" || guardedSubQuery.rowDim === "start_year" || guardedSubQuery.rowDim === "start_quarter"}>
+                          Subscription Start Month
+                        </option>
+                        <option value="start_year" disabled={guardedSubQuery.rowDim === "start_year" || guardedSubQuery.rowDim === "start_quarter" || guardedSubQuery.rowDim === "start_month"}>
+                          Subscription Start Year
+                        </option>
+                        <option value="expiry_month" disabled={guardedSubQuery.rowDim === "expiry_month"}>
+                          Expiry / Renewal Month
+                        </option>
+                        <option value="signup_month" disabled={guardedSubQuery.rowDim === "signup_month"}>
+                          Subscriber Signup Month
+                        </option>
+                        <option value="none">Summary Only (No Split)</option>
+                      </>
+                    ) : (
+                      <>
+                        <option value="payment_status" disabled={guardedSubQuery.rowDim === "payment_status" || subStatusFilter !== "all"}>
+                          Approval Status
+                        </option>
+                        <option value="payment_method" disabled={guardedSubQuery.rowDim === "payment_method"}>
+                          Payment Method
+                        </option>
+                        <option value="plan" disabled={guardedSubQuery.rowDim === "plan" || subPlanFilter !== "all"}>
+                          Subscription Tier
+                        </option>
+                        <option value="month" disabled={guardedSubQuery.rowDim === "month" || guardedSubQuery.rowDim === "year" || guardedSubQuery.rowDim === "quarter"}>
+                          Payment Month
+                        </option>
+                        <option value="year" disabled={guardedSubQuery.rowDim === "year" || guardedSubQuery.rowDim === "quarter" || guardedSubQuery.rowDim === "month"}>
+                          Payment Year
+                        </option>
+                        <option value="signup_month" disabled={guardedSubQuery.rowDim === "signup_month"}>
+                          Subscriber Signup Month
+                        </option>
+                        <option value="none">Summary Only (No Split)</option>
+                      </>
+                    )}
+                  </select>
+                </div>
+
+                <div>
+                  <label className="text-xs font-medium text-muted-foreground">
+                    Metric
+                  </label>
+                  <select
+                    value={guardedSubQuery.measure}
+                    onChange={(e) => setSubMeasure(e.target.value as SubOlapMeasure)}
+                    className="mt-1 w-full rounded-md border bg-background px-3 py-2 text-sm"
+                  >
+                    {subMode === "plans" ? (
+                      <>
+                        <option value="active_subs">Active Subscribers</option>
+                        <option value="total_subs">Total Subscriptions</option>
+                        <option value="expiring_soon">Expiring Within 7 Days</option>
+                        <option value="mrr_usd">Monthly Recurring Revenue (MRR)</option>
+                      </>
+                    ) : (
+                      <>
+                        <option value="payment_amount_usd">Payment Amount</option>
+                        <option value="request_count">Payment Request Count</option>
+                      </>
+                    )}
+                  </select>
+                </div>
               </div>
 
-              <div>
-                <label className="text-xs font-medium text-muted-foreground">
-                  Compare Across (Pivot X)
-                </label>
-                <select
-                  value={subMode === "plans" ? "none" : subColDim}
-                  disabled={subMode === "plans"}
-                  onChange={(e) => setSubColDim(e.target.value as SubOlapColDim)}
-                  className="mt-1 w-full rounded-md border bg-background px-3 py-2 text-sm disabled:opacity-60"
-                >
-                  <option value="payment_status" disabled={subRowDim === "payment_status"}>
-                    Approval Status
-                  </option>
-                  <option value="payment_method" disabled={subRowDim === "payment_method"}>
-                    Payment Method
-                  </option>
-                  <option value="plan" disabled={subRowDim === "plan"}>
-                    Subscription Tier
-                  </option>
-                  <option value="month" disabled={subRowDim === "month"}>
-                    Payment Month
-                  </option>
-                  <option value="none">Summary Only (No Split)</option>
-                </select>
-              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-4 gap-3 pt-2 border-t">
+                <div>
+                  <label className="text-xs font-medium text-muted-foreground">
+                    Slice: Plan Tier
+                  </label>
+                  <select
+                    value={subPlanFilter}
+                    onChange={(e) => {
+                      setSubPlanFilter(e.target.value);
+                      setDrillCell(null);
+                    }}
+                    className="mt-1 w-full rounded-md border bg-background px-2.5 py-2 text-xs"
+                  >
+                    <option value="all">All Plans</option>
+                    <option value="free">Free</option>
+                    <option value="standard">Standard</option>
+                    <option value="premium">Premium</option>
+                  </select>
+                </div>
 
-              <div>
-                <label className="text-xs font-medium text-muted-foreground">
-                  Metric
-                </label>
-                <select
-                  value={subMeasure}
-                  onChange={(e) => setSubMeasure(e.target.value as SubOlapMeasure)}
-                  className="mt-1 w-full rounded-md border bg-background px-3 py-2 text-sm"
-                >
-                  {subMode === "plans" ? (
-                    <>
-                      <option value="active_subs">Active Subscribers</option>
-                      <option value="total_subs">Total Subscribers</option>
-                      <option value="mrr_usd">Monthly Recurring Revenue (MRR)</option>
-                    </>
-                  ) : (
-                    <>
-                      <option value="payment_amount_usd">Payment Amount</option>
-                      <option value="request_count">Payment Request Count</option>
-                    </>
-                  )}
-                </select>
+                <div>
+                  <label className="text-xs font-medium text-muted-foreground">
+                    Slice: {subMode === "plans" ? "Subscription Status" : "Approval Status"}
+                  </label>
+                  <select
+                    value={subStatusFilter}
+                    onChange={(e) => {
+                      setSubStatusFilter(e.target.value);
+                      setDrillCell(null);
+                    }}
+                    className="mt-1 w-full rounded-md border bg-background px-2.5 py-2 text-xs"
+                  >
+                    <option value="all">All Statuses</option>
+                    {subMode === "plans" ? (
+                      <>
+                        <option value="active">Active</option>
+                        <option value="expired">Expired</option>
+                        <option value="cancelled">Cancelled</option>
+                      </>
+                    ) : (
+                      <>
+                        <option value="paid">Approved / Paid</option>
+                        <option value="pending">Pending Verification</option>
+                        <option value="failed">Rejected / Failed</option>
+                      </>
+                    )}
+                  </select>
+                </div>
+
+                <div>
+                  <label className="text-xs font-medium text-muted-foreground">
+                    Slice: Year
+                  </label>
+                  <select
+                    value={subYearFilter}
+                    onChange={(e) => {
+                      setSubYearFilter(e.target.value);
+                      if (e.target.value !== "all") setSubMonthFilter("all");
+                      setDrillCell(null);
+                    }}
+                    className="mt-1 w-full rounded-md border bg-background px-2.5 py-2 text-xs"
+                  >
+                    <option value="all">All Years</option>
+                    {subYears.map((y) => (
+                      <option key={y} value={y}>
+                        {y}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label className="text-xs font-medium text-muted-foreground">
+                    Slice: Exact Month
+                  </label>
+                  <select
+                    value={subMonthFilter}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setSubMonthFilter(val);
+                      if (val !== "all") setSubYearFilter(val.slice(0, 4));
+                      setDrillCell(null);
+                    }}
+                    className="mt-1 w-full rounded-md border bg-background px-2.5 py-2 text-xs"
+                  >
+                    <option value="all">All Months</option>
+                    {subMonths.map((m) => (
+                      <option key={m} value={m}>
+                        {m}
+                      </option>
+                    ))}
+                  </select>
+                </div>
               </div>
-            </div>
+            </>
           )}
 
           {mode === "engagement" && (
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
               <div>
                 <label className="text-xs font-medium text-muted-foreground">
                   Business Unit
@@ -1586,15 +2027,44 @@ export default function OlapExplorerPage() {
 
               <div>
                 <label className="text-xs font-medium text-muted-foreground">
-                  Group Rows By
+                  Group Rows By (Pivot Y)
                 </label>
                 <select
-                  value={engRowDim}
+                  value={guardedEngQuery.rowDim}
                   onChange={(e) => setEngRowDim(e.target.value as EngOlapRowDim)}
                   className="mt-1 w-full rounded-md border bg-background px-3 py-2 text-sm"
                 >
                   <option value="organization">Business Unit</option>
                   <option value="series">Individual Series / Title</option>
+                  <option value="genre_category">Genre / Category</option>
+                  <option value="release_year" disabled={engOrgFilter === "manga"}>
+                    Release Year (Anime catalog)
+                  </option>
+                  <option value="featured" disabled={engOrgFilter === "manga"}>
+                    Featured Status (Anime catalog)
+                  </option>
+                </select>
+              </div>
+
+              <div>
+                <label className="text-xs font-medium text-muted-foreground">
+                  Compare Across (Pivot X)
+                </label>
+                <select
+                  value={guardedEngQuery.colDim}
+                  onChange={(e) => setEngColDim(e.target.value as EngOlapColDim)}
+                  className="mt-1 w-full rounded-md border bg-background px-3 py-2 text-sm"
+                >
+                  <option value="organization" disabled={engOrgFilter !== "all" || guardedEngQuery.rowDim === "organization"}>
+                    Business Unit
+                  </option>
+                  <option value="genre_category" disabled={guardedEngQuery.rowDim === "genre_category"}>
+                    Genre / Category
+                  </option>
+                  <option value="featured" disabled={engOrgFilter === "manga" || guardedEngQuery.rowDim === "featured"}>
+                    Featured Status (Anime)
+                  </option>
+                  <option value="none">Summary Only (No Split)</option>
                 </select>
               </div>
 
@@ -1621,6 +2091,125 @@ export default function OlapExplorerPage() {
               </div>
             </div>
           )}
+
+          {mode === "operations" && (
+            <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
+              <div>
+                <label className="text-xs font-medium text-muted-foreground">
+                  Operational Dataset
+                </label>
+                <select
+                  value={opsDataset}
+                  onChange={(e) => {
+                    const next = e.target.value as OpsOlapDataset;
+                    setOpsDataset(next);
+                    if (next === "expenses") {
+                      setOpsRowDim("category");
+                      setOpsColDim("month");
+                      setOpsMeasure("amount_usd");
+                    } else if (next === "returns") {
+                      setOpsRowDim("reason");
+                      setOpsColDim("organization");
+                      setOpsMeasure("amount_usd");
+                    } else {
+                      setOpsRowDim("carrier");
+                      setOpsColDim("status");
+                      setOpsMeasure("record_count");
+                    }
+                  }}
+                  className="mt-1 w-full rounded-md border bg-background px-3 py-2 text-sm"
+                >
+                  <option value="expenses">Operating Expenses (Manga)</option>
+                  <option value="returns">Returns &amp; Refunds (Manga &amp; Merch)</option>
+                  <option value="shipments">Shipments &amp; Carriers (Merch)</option>
+                </select>
+              </div>
+
+              <div>
+                <label className="text-xs font-medium text-muted-foreground">
+                  Group Rows By (Pivot Y)
+                </label>
+                <select
+                  value={guardedOpsQuery.rowDim}
+                  onChange={(e) => setOpsRowDim(e.target.value as OpsOlapRowDim)}
+                  className="mt-1 w-full rounded-md border bg-background px-3 py-2 text-sm"
+                >
+                  {opsDataset === "expenses" && (
+                    <option value="category">Expense Category</option>
+                  )}
+                  {opsDataset === "returns" && (
+                    <>
+                      <option value="reason">Return / Refund Reason</option>
+                      <option value="status">Return Status</option>
+                      <option value="organization">Business Unit</option>
+                    </>
+                  )}
+                  {opsDataset === "shipments" && (
+                    <>
+                      <option value="carrier">Shipping Carrier</option>
+                      <option value="status">Delivery Status</option>
+                    </>
+                  )}
+                  <option value="year">Year</option>
+                  <option value="quarter">Quarter</option>
+                  <option value="month">Month</option>
+                </select>
+              </div>
+
+              <div>
+                <label className="text-xs font-medium text-muted-foreground">
+                  Compare Across (Pivot X)
+                </label>
+                <select
+                  value={guardedOpsQuery.colDim}
+                  onChange={(e) => setOpsColDim(e.target.value as OpsOlapColDim)}
+                  className="mt-1 w-full rounded-md border bg-background px-3 py-2 text-sm"
+                >
+                  {opsDataset === "returns" && (
+                    <option value="organization" disabled={guardedOpsQuery.rowDim === "organization"}>
+                      Business Unit
+                    </option>
+                  )}
+                  {(opsDataset === "returns" || opsDataset === "shipments") && (
+                    <option value="status" disabled={guardedOpsQuery.rowDim === "status"}>
+                      Status
+                    </option>
+                  )}
+                  <option value="month" disabled={guardedOpsQuery.rowDim === "month" || guardedOpsQuery.rowDim === "quarter" || guardedOpsQuery.rowDim === "year"}>
+                    Month
+                  </option>
+                  <option value="year" disabled={guardedOpsQuery.rowDim === "year" || guardedOpsQuery.rowDim === "quarter" || guardedOpsQuery.rowDim === "month"}>
+                    Year
+                  </option>
+                  <option value="none">Summary Only (No Split)</option>
+                </select>
+              </div>
+
+              <div>
+                <label className="text-xs font-medium text-muted-foreground">
+                  Measure
+                </label>
+                <select
+                  value={guardedOpsQuery.measure}
+                  onChange={(e) => setOpsMeasure(e.target.value as OpsOlapMeasure)}
+                  className="mt-1 w-full rounded-md border bg-background px-3 py-2 text-sm"
+                >
+                  {opsDataset !== "shipments" && (
+                    <option value="amount_usd">
+                      {opsDataset === "expenses" ? "Expense Amount" : "Refund Amount"}
+                    </option>
+                  )}
+                  <option value="record_count">Record Count</option>
+                  {opsDataset === "shipments" && (
+                    <>
+                      <option value="avg_wait_days">Avg Delivery Wait (Days)</option>
+                      <option value="avg_transit_days">Avg Carrier Transit (Days)</option>
+                    </>
+                  )}
+                </select>
+              </div>
+            </div>
+          )}
         </CardContent>
       </Card>
 
@@ -1629,11 +2218,15 @@ export default function OlapExplorerPage() {
         <CardHeader className="flex flex-row items-center justify-between">
           <div>
             <CardTitle className="text-base">Pivot Breakdown Matrix</CardTitle>
-            {(mode === "store_sales" || mode === "customers") && (
+            {(mode === "store_sales" ||
+              mode === "customers" ||
+              mode === "anime_subs") && (
               <CardDescription>
                 {mode === "store_sales"
                   ? "Click any value cell to drill down to the exact line-item orders."
-                  : "Click any value cell to inspect the individual registered customer accounts in that cohort."}
+                  : mode === "customers"
+                    ? "Click any value cell to inspect the individual registered customer accounts in that cohort."
+                    : "Click any value cell to inspect matching Anime subscribers or GCash payment requests."}
               </CardDescription>
             )}
           </div>
@@ -1644,14 +2237,23 @@ export default function OlapExplorerPage() {
         <CardContent className="space-y-4">
           {((mode === "store_sales" && guardedQuery.warnings.length > 0) ||
             (mode === "customers" && guardedCustQuery.warnings.length > 0) ||
-            ((mode === "store_sales" || mode === "customers") &&
+            (mode === "anime_subs" && guardedSubQuery.warnings.length > 0) ||
+            (mode === "engagement" && guardedEngQuery.warnings.length > 0) ||
+            (mode === "operations" && guardedOpsQuery.warnings.length > 0) ||
+            ((mode === "store_sales" || mode === "customers" || mode === "anime_subs") &&
               activePivot.cols.length > 14)) && (
             <div className="rounded-md border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-800 dark:text-amber-200 flex items-start gap-2">
               <Info className="h-4 w-4 shrink-0 mt-0.5" />
               <div className="space-y-0.5">
                 {(mode === "store_sales"
                   ? guardedQuery.warnings
-                  : guardedCustQuery.warnings
+                  : mode === "customers"
+                    ? guardedCustQuery.warnings
+                    : mode === "anime_subs"
+                      ? guardedSubQuery.warnings
+                      : mode === "operations"
+                        ? guardedOpsQuery.warnings
+                        : guardedEngQuery.warnings
                 ).map((w) => (
                   <div key={w}>{w}</div>
                 ))}
@@ -1679,8 +2281,10 @@ export default function OlapExplorerPage() {
                           : mode === "customers"
                             ? custRowDim.replace(/_/g, " ")
                             : mode === "anime_subs"
-                              ? subRowDim.replace(/_/g, " ")
-                              : engRowDim}
+                              ? guardedSubQuery.rowDim.replace(/_/g, " ")
+                              : mode === "operations"
+                                ? guardedOpsQuery.rowDim.replace(/_/g, " ")
+                                : guardedEngQuery.rowDim.replace(/_/g, " ")}
                       </th>
                       {activePivot.cols.map((c) => (
                         <th key={c} className="py-2.5 px-3 text-right whitespace-nowrap">
@@ -1699,7 +2303,9 @@ export default function OlapExplorerPage() {
                         {activePivot.cols.map((c) => {
                           const cellVal = activePivot.matrix[r]?.[c] ?? 0;
                           const canDrill =
-                            (mode === "store_sales" || mode === "customers") &&
+                            (mode === "store_sales" ||
+                              mode === "customers" ||
+                              mode === "anime_subs") &&
                             cellVal > 0;
                           return (
                             <td key={c} className="py-2.5 px-3 text-right font-mono">
@@ -1710,11 +2316,7 @@ export default function OlapExplorerPage() {
                                     setDrillCell({ rowVal: r, colVal: c })
                                   }
                                   className="underline decoration-dotted underline-offset-4 hover:text-primary cursor-pointer"
-                                  title={
-                                    mode === "store_sales"
-                                      ? "Drill down to underlying orders"
-                                      : "Drill down to customer accounts"
-                                  }
+                                  title="Drill down into underlying records"
                                 >
                                   {formatCell(cellVal)}
                                 </button>
@@ -1725,7 +2327,9 @@ export default function OlapExplorerPage() {
                           );
                         })}
                         <td className="py-2.5 pl-3 text-right font-mono font-bold">
-                          {mode === "store_sales" || mode === "customers" ? (
+                          {mode === "store_sales" ||
+                          mode === "customers" ||
+                          mode === "anime_subs" ? (
                             <button
                               type="button"
                               onClick={() =>
@@ -1925,6 +2529,144 @@ export default function OlapExplorerPage() {
                       </td>
                     </tr>
                   ))}
+                </tbody>
+              </table>
+            </div>
+          </CardContent>
+        </Card>
+      )}
+
+      {/* Anime Subscriptions Drill-Down Panel */}
+      {drillCell && mode === "anime_subs" && subMode === "plans" && (
+        <Card className="border-indigo-500/40">
+          <CardHeader className="flex flex-row items-center justify-between pb-3">
+            <div>
+              <CardTitle className="text-base">
+                Drill-Down Subscriptions: {drillCell.rowVal}
+                {drillCell.colVal ? ` × ${drillCell.colVal}` : ""}
+              </CardTitle>
+              <CardDescription>
+                {drillSubscriptions.length.toLocaleString()} subscription record(s)
+              </CardDescription>
+            </div>
+            <Button
+              size="sm"
+              variant="ghost"
+              onClick={() => setDrillCell(null)}
+              className="gap-1 text-xs"
+            >
+              <X className="h-4 w-4" /> Close Drill-Down
+            </Button>
+          </CardHeader>
+          <CardContent>
+            <div className="overflow-x-auto max-h-80">
+              <table className="w-full text-xs">
+                <thead>
+                  <tr className="border-b text-left text-muted-foreground">
+                    <th className="py-2 pr-3">Subscriber</th>
+                    <th className="py-2 pr-3">Email</th>
+                    <th className="py-2 pr-3">Plan</th>
+                    <th className="py-2 pr-3">Status</th>
+                    <th className="py-2 pr-3">Started</th>
+                    <th className="py-2 pr-3">Expires</th>
+                    <th className="py-2 pr-3">Joined</th>
+                    <th className="py-2 text-right">Monthly MRR</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {drillSubscriptions.slice(0, 100).map((s) => {
+                    const cust = customerLookup.get(s.userId);
+                    return (
+                      <tr key={s.id} className="border-b last:border-0">
+                        <td className="py-2 pr-3 font-medium">
+                          {cust?.name || `Subscriber ${s.userId.slice(0, 8)}`}
+                        </td>
+                        <td className="py-2 pr-3 text-muted-foreground font-mono text-[11px]">
+                          {cust?.email || "—"}
+                        </td>
+                        <td className="py-2 pr-3 uppercase">{s.subscriptionType}</td>
+                        <td className="py-2 pr-3 uppercase">
+                          {s.status || (s.activeCount > 0 ? "active" : "inactive")}
+                        </td>
+                        <td className="py-2 pr-3 text-muted-foreground">
+                          {s.startedAt.slice(0, 10)}
+                        </td>
+                        <td className="py-2 pr-3 text-muted-foreground">
+                          {s.expiresAt ? s.expiresAt.slice(0, 10) : "—"}
+                        </td>
+                        <td className="py-2 pr-3 text-muted-foreground">
+                          {cust?.createdAt ? cust.createdAt.slice(0, 10) : "—"}
+                        </td>
+                        <td className="py-2 text-right font-mono font-semibold">
+                          {money(s.mrrUsd)}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          </CardContent>
+        </Card>
+      )}
+
+      {/* Anime GCash Payments Drill-Down Panel */}
+      {drillCell && mode === "anime_subs" && subMode === "payments" && (
+        <Card className="border-indigo-500/40">
+          <CardHeader className="flex flex-row items-center justify-between pb-3">
+            <div>
+              <CardTitle className="text-base">
+                Drill-Down Payment Requests: {drillCell.rowVal}
+                {drillCell.colVal ? ` × ${drillCell.colVal}` : ""}
+              </CardTitle>
+              <CardDescription>
+                {drillAnimePayments.length.toLocaleString()} Anime payment request(s)
+              </CardDescription>
+            </div>
+            <Button
+              size="sm"
+              variant="ghost"
+              onClick={() => setDrillCell(null)}
+              className="gap-1 text-xs"
+            >
+              <X className="h-4 w-4" /> Close Drill-Down
+            </Button>
+          </CardHeader>
+          <CardContent>
+            <div className="overflow-x-auto max-h-80">
+              <table className="w-full text-xs">
+                <thead>
+                  <tr className="border-b text-left text-muted-foreground">
+                    <th className="py-2 pr-3">Reference</th>
+                    <th className="py-2 pr-3">Date</th>
+                    <th className="py-2 pr-3">Subscriber</th>
+                    <th className="py-2 pr-3">Plan</th>
+                    <th className="py-2 pr-3">Method</th>
+                    <th className="py-2 pr-3">Status</th>
+                    <th className="py-2 text-right">Amount</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {drillAnimePayments.slice(0, 100).map((tx) => {
+                    const cust = resolveCustomerForTx(tx, customerLookup);
+                    return (
+                      <tr key={tx.id} className="border-b last:border-0">
+                        <td className="py-2 pr-3 font-mono">{tx.externalTxId}</td>
+                        <td className="py-2 pr-3 text-muted-foreground">
+                          {tx.txDate.slice(0, 10)}
+                        </td>
+                        <td className="py-2 pr-3" title={cust?.email || tx.customerEmail}>
+                          {cust?.name || tx.customerName}
+                        </td>
+                        <td className="py-2 pr-3 uppercase">{tx.titleName}</td>
+                        <td className="py-2 pr-3 uppercase">{tx.paymentMethod}</td>
+                        <td className="py-2 pr-3 uppercase">{tx.paymentStatus}</td>
+                        <td className="py-2 text-right font-mono font-semibold">
+                          {money(tx.totalAmountUsd)}
+                        </td>
+                      </tr>
+                    );
+                  })}
                 </tbody>
               </table>
             </div>

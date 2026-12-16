@@ -534,6 +534,7 @@ export async function extractMangaLive(
         quantity: qty,
         unitPriceUsd: unitUsd,
         unitCostUsd,
+        editionOrSize: item.edition || "Print",
         totalAmountUsd: Number((unitUsd * qty).toFixed(2)),
         paymentMethod: ord.payment_method || "gcash",
         paymentStatus: mapPaymentStatus(ord.payment_status),

@@ -448,8 +448,27 @@ export default function OrganizationDashboardPage() {
                       </tr>
                     </thead>
                     <tbody>
-                      {orgSubs.map((s) => (
-                        <tr key={s.id} className="border-b last:border-0">
+                      {Array.from(
+                        orgSubs
+                          .reduce((acc, s) => {
+                            const key = s.subscriptionType.toLowerCase();
+                            const cur = acc.get(key) ?? {
+                              subscriptionType: s.subscriptionType,
+                              subscriptionCount: 0,
+                              activeCount: 0,
+                              expiringSoonCount: 0,
+                              mrrUsd: 0,
+                            };
+                            cur.subscriptionCount += s.subscriptionCount;
+                            cur.activeCount += s.activeCount;
+                            cur.expiringSoonCount += s.expiringSoonCount ?? 0;
+                            cur.mrrUsd = Number((cur.mrrUsd + s.mrrUsd).toFixed(2));
+                            acc.set(key, cur);
+                            return acc;
+                          }, new Map<string, { subscriptionType: string; subscriptionCount: number; activeCount: number; expiringSoonCount: number; mrrUsd: number }>())
+                          .values(),
+                      ).map((s) => (
+                        <tr key={s.subscriptionType} className="border-b last:border-0">
                           <td className="py-2 pr-3 font-medium capitalize">
                             {s.subscriptionType}
                           </td>

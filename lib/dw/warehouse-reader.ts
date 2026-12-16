@@ -381,43 +381,39 @@ export async function loadSnapshotFromWarehouse(
     (dimTitleRes.data ?? []).map((t) => [t.title_key, t]),
   );
 
-  // Derive clean subscription cohorts from Bronze src_anime.subscriptions (ignoring stale seeded fact_subs)
+  // Derive clean row-level subscriptions from Bronze src_anime.subscriptions (preserving created_at, expires_at, status, user_id)
   const subscriptionFacts: SubscriptionFactRecord[] = (() => {
     if (animeSubsRaw.length > 0) {
-      const planGroups = new Map<
-        string,
-        { total: number; active: number; latestAt: string; userId: string }
-      >();
-      for (const s of animeSubsRaw) {
-        const plan = String(s.plan || "free");
-        const prev = planGroups.get(plan) ?? {
-          total: 0,
-          active: 0,
-          latestAt: String(s.created_at || new Date().toISOString()),
-          userId: String(s.user_id || "anime-user"),
-        };
-        prev.total += 1;
-        if (!s.status || String(s.status).toLowerCase() === "active") {
-          prev.active += 1;
-        }
-        if (s.created_at && String(s.created_at) > prev.latestAt) {
-          prev.latestAt = String(s.created_at);
-        }
-        planGroups.set(plan, prev);
-      }
       const planPhp = (p: string) =>
         p.toLowerCase() === "free" ? 0 : p.toLowerCase() === "premium" ? 199 : 99;
-      return Array.from(planGroups.entries()).map(([plan, stats], idx) => ({
-        id: `anime-sub-live-${idx + 1}`,
-        orgSlug: "anime",
-        userId: stats.userId,
-        subscriptionType: plan,
-        subscriptionCount: stats.total,
-        activeCount: stats.active,
-        mrrUsd: Number(((stats.active * planPhp(plan)) / 58).toFixed(2)),
-        startedAt: stats.latestAt,
-        source: "live_supabase",
-      }));
+      const nowMs = Date.now();
+      const sevenDaysMs = 7 * 24 * 60 * 60 * 1000;
+      return animeSubsRaw.map((s, idx) => {
+        const plan = String(s.plan || "free");
+        const subStatus = String(s.status || "active").toLowerCase();
+        const isActive = subStatus === "active";
+        const expStr = s.expires_at ? String(s.expires_at) : null;
+        const expMs = expStr ? new Date(expStr).getTime() : NaN;
+        const isExpiringSoon =
+          isActive &&
+          Number.isFinite(expMs) &&
+          expMs > nowMs &&
+          expMs - nowMs <= sevenDaysMs;
+        return {
+          id: `anime-sub-live-${String(s.id || idx + 1)}`,
+          orgSlug: "anime",
+          userId: String(s.user_id || "anime-user"),
+          subscriptionType: plan,
+          subscriptionCount: 1,
+          activeCount: isActive ? 1 : 0,
+          expiringSoonCount: isExpiringSoon ? 1 : 0,
+          status: subStatus,
+          mrrUsd: isActive ? Number((planPhp(plan) / 58).toFixed(2)) : 0,
+          startedAt: String(s.created_at || new Date().toISOString()),
+          expiresAt: expStr,
+          source: "live_supabase",
+        };
+      });
     }
     return (factSubsRes.data ?? [])
       .filter((s) => String(s.source_sub_key).startsWith("anime-sub-live-"))
@@ -428,6 +424,7 @@ export async function loadSnapshotFromWarehouse(
         subscriptionType: String(s.subscription_type),
         subscriptionCount: Number(s.subscription_count ?? 1),
         activeCount: Number(s.active_count ?? 1),
+        status: String(s.subscription_status || "active"),
         mrrUsd: Number(s.mrr_amount ?? 0),
         startedAt: String(s.loaded_at),
         source: "live_supabase",

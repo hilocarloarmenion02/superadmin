@@ -393,45 +393,8 @@ export async function extractAnimeLive(
   let subscriptionFacts: SubscriptionFactRecord[] = [];
 
   if (subscriptionsLiveAccessible && subsRes.data) {
-    const planGroups = new Map<
-      string,
-      {
-        total: number;
-        active: number;
-        expiringSoon: number;
-        latestAt: string;
-        sampleUserId: string;
-      }
-    >();
-
     const nowMs = Date.now();
     const sevenDaysMs = 7 * 24 * 60 * 60 * 1000;
-
-    for (const sub of subsRes.data) {
-      const planName = sub.plan || "Anime Streaming Plan";
-      const existing = planGroups.get(planName) ?? {
-        total: 0,
-        active: 0,
-        expiringSoon: 0,
-        latestAt: sub.created_at || now,
-        sampleUserId: sub.user_id,
-      };
-      existing.total += 1;
-      const isActive = !sub.status || sub.status.toLowerCase() === "active";
-      if (isActive) {
-        existing.active += 1;
-        if (sub.expires_at) {
-          const expMs = new Date(sub.expires_at).getTime();
-          if (expMs > nowMs && expMs - nowMs <= sevenDaysMs) {
-            existing.expiringSoon += 1;
-          }
-        }
-      }
-      if (sub.created_at && sub.created_at > existing.latestAt) {
-        existing.latestAt = sub.created_at;
-      }
-      planGroups.set(planName, existing);
-    }
 
     const animePlanPricePhp = (plan: string) => {
       const norm = plan.toLowerCase();
@@ -441,22 +404,34 @@ export async function extractAnimeLive(
       return 99;
     };
 
-    subscriptionFacts = Array.from(planGroups.entries()).map(
-      ([planName, stats], idx) => ({
-        id: `anime-sub-live-${idx + 1}`,
+    subscriptionFacts = subsRes.data.map((sub, idx) => {
+      const planName = sub.plan || "free";
+      const subStatus = (sub.status || "active").toLowerCase();
+      const isActive = subStatus === "active";
+      const expMs = sub.expires_at ? new Date(sub.expires_at).getTime() : NaN;
+      const isExpiringSoon =
+        isActive &&
+        Number.isFinite(expMs) &&
+        expMs > nowMs &&
+        expMs - nowMs <= sevenDaysMs;
+
+      return {
+        id: `anime-sub-live-${sub.id || idx + 1}`,
         orgSlug: "anime",
-        userId: stats.sampleUserId,
+        userId: sub.user_id,
         subscriptionType: planName,
-        subscriptionCount: stats.total,
-        activeCount: stats.active,
-        expiringSoonCount: stats.expiringSoon,
-        mrrUsd: Number(
-          ((stats.active * animePlanPricePhp(planName)) / 58).toFixed(2),
-        ),
-        startedAt: stats.latestAt,
+        subscriptionCount: 1,
+        activeCount: isActive ? 1 : 0,
+        expiringSoonCount: isExpiringSoon ? 1 : 0,
+        status: subStatus,
+        mrrUsd: isActive
+          ? Number((animePlanPricePhp(planName) / 58).toFixed(2))
+          : 0,
+        startedAt: sub.created_at || now,
+        expiresAt: sub.expires_at ?? null,
         source: "live_supabase",
-      }),
-    );
+      };
+    });
 
     qualityLogs.push({
       id: "dq-anime-subs-ok",
@@ -465,7 +440,7 @@ export async function extractAnimeLive(
       ruleName: "LIVE_SUBSCRIPTIONS_EXTRACTION",
       affectedTable: "subscriptions",
       recordsAffected: subsRes.data.length,
-      message: `Extracted ${subsRes.data.length} live Anime subscription rows into ${subscriptionFacts.length} plan cohorts.`,
+      message: `Extracted ${subsRes.data.length} live Anime subscription rows with individual start/expiry timestamps.`,
       createdAt: now,
     });
   } else {

@@ -826,20 +826,20 @@ export async function runLoxadaEtlPipeline(
         await upsertInChunks("fact_sales", factSalesRows, "source_tx_key", 350);
       }
 
-      // 3i. fact_subs (Anime only — replace cleanly so old sandbox keys never inflate active counts)
+      // 3i. fact_subs (Anime only — replace cleanly so old sandbox/plan summary rows never duplicate row-level facts)
       const animeOrgKey = orgKeyBySlug.get("anime");
       if (animeOrgKey && fallbackUserKey && subscriptionFacts.length > 0) {
         await supabase
           .from("fact_subs")
           .delete()
-          .not("source_sub_key", "like", "anime-sub-live-%");
+          .eq("org_key", animeOrgKey);
         const factSubRows = subscriptionFacts.map((s) => ({
           source_sub_key: s.id,
           org_key: animeOrgKey,
           user_key: userKeyByExt.get(s.userId) ?? fallbackUserKey,
           time_id: Number(s.startedAt.slice(0, 10).replace(/-/g, "")),
           subscription_type: s.subscriptionType,
-          subscription_status: "active",
+          subscription_status: s.status || "active",
           subscription_count: s.subscriptionCount,
           active_count: s.activeCount,
           mrr_amount: s.mrrUsd,
