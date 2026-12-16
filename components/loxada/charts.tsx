@@ -112,8 +112,8 @@ export function ForecastLineChartSvg({
   if (points.length === 0) return null;
   const width = 640;
   const height = 220;
-  const padL = 20;
-  const padR = 20;
+  const padL = 56;
+  const padR = 24;
   const padT = 20;
   const padB = 34;
 
@@ -153,19 +153,28 @@ export function ForecastLineChartSvg({
         role="img"
         aria-label="Sales forecast chart"
       >
-        {[0.25, 0.5, 0.75, 1].map((r) => {
+        {[0, 0.5, 1].map((r) => {
           const y = height - padB - r * (height - padT - padB);
           return (
-            <line
-              key={r}
-              x1={padL}
-              x2={width - padR}
-              y1={y}
-              y2={y}
-              className="stroke-border"
-              strokeDasharray="3 3"
-              strokeWidth={1}
-            />
+            <g key={r}>
+              <line
+                x1={padL}
+                x2={width - padR}
+                y1={y}
+                y2={y}
+                className="stroke-border"
+                strokeDasharray="3 3"
+                strokeWidth={1}
+              />
+              <text
+                x={padL - 6}
+                y={y + 3}
+                textAnchor="end"
+                className="fill-muted-foreground text-[9px] font-mono"
+              >
+                {valueFormatter(maxVal * r)}
+              </text>
+            </g>
           );
         })}
 
@@ -198,8 +207,7 @@ export function ForecastLineChartSvg({
           const showLabel =
             i === 0 ||
             i === points.length - 1 ||
-            p.actualUsd === null ||
-            i % step === 0;
+            (i < points.length - 2 && i % step === 0);
           return (
             <g key={p.period}>
               <circle

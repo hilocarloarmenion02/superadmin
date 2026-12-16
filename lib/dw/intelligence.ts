@@ -287,11 +287,11 @@ export function computeWholeLoxadaIntelligence(params: {
         (b.realizedUsd - b.cogsUsd - b.opExAndReturnsUsd).toFixed(2),
       );
       const statusFlag: "ok" | "warn" | "danger" =
-        (avgWaitDays !== null && avgWaitDays >= 7.5) ||
+        netProfit < 0 ||
         cancelReturnPct >= 15 ||
-        netProfit < 0
+        (avgWaitDays !== null && avgWaitDays >= 12)
           ? "danger"
-          : (avgWaitDays !== null && avgWaitDays >= 5) || cancelReturnPct >= 8
+          : cancelReturnPct >= 8 || (avgWaitDays !== null && avgWaitDays >= 9)
             ? "warn"
             : "ok";
       return {

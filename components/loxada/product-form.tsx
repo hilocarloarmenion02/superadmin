@@ -22,10 +22,12 @@ export function ProductForm({
   mode,
   initialProduct,
   defaultOrgSlug,
+  defaultSeriesTitle,
 }: {
   mode: "create" | "update";
   initialProduct?: UnifiedProduct;
   defaultOrgSlug?: string;
+  defaultSeriesTitle?: string;
 }) {
   const { snapshot } = useWorkspace();
   const router = useRouter();
@@ -36,7 +38,7 @@ export function ProductForm({
   const [sku, setSku] = useState(initialProduct?.sku || "");
   const [name, setName] = useState(initialProduct?.name || "");
   const [seriesTitle, setSeriesTitle] = useState(
-    initialProduct?.seriesTitle || "",
+    initialProduct?.seriesTitle || defaultSeriesTitle || "",
   );
   const [category, setCategory] = useState(
     initialProduct?.category || (orgSlug === "anime" ? "Action / Drama" : orgSlug === "manga" ? "Manga" : "Hoodies"),

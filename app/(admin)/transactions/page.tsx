@@ -13,7 +13,7 @@ import {
 import { Input } from "@/components/ui/input";
 import { UnifiedTransaction } from "@/lib/types";
 import { Download, Search, X } from "lucide-react";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 
 export default function TransactionsPage() {
   const { snapshot, money } = useWorkspace();
@@ -22,6 +22,16 @@ export default function TransactionsPage() {
   const [statusFilter, setStatusFilter] = useState("all");
   const [selectedTx, setSelectedTx] = useState<UnifiedTransaction | null>(null);
   const [visibleCount, setVisibleCount] = useState(100);
+
+  useEffect(() => {
+    const sp = new URLSearchParams(window.location.search);
+    const org = sp.get("org");
+    const status = sp.get("status");
+    const q = sp.get("q");
+    if (org) setOrgFilter(org);
+    if (status) setStatusFilter(status);
+    if (q) setSearch(q);
+  }, []);
 
   const filtered = useMemo(() => {
     const q = search.toLowerCase().trim();

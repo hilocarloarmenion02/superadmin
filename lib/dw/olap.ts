@@ -11,13 +11,22 @@ export type OlapRowDim =
   | "organization"
   | "series"
   | "category"
+  | "customer"
+  | "product"
   | "year"
   | "quarter"
   | "month"
   | "payment_method"
   | "tx_status";
 
-export type OlapColDim = "none" | "organization" | "quarter" | "month";
+export type OlapColDim =
+  | "none"
+  | "organization"
+  | "year"
+  | "quarter"
+  | "month"
+  | "series"
+  | "category";
 
 export type OlapMeasure =
   | "revenue_usd"
@@ -35,10 +44,14 @@ export interface OlapFilter {
   orgSlug?: string;
   year?: string;
   quarter?: string;
+  month?: string;
   series?: string;
+  category?: string;
+  search?: string;
   timeframe?: TimeframeKey;
   includeCancelled?: boolean;
   excludeAnime?: boolean;
+  sortBy?: "value_desc" | "alpha";
 }
 
 export interface OlapPivotResult {
@@ -128,7 +141,7 @@ export function computePeriodGrowthPct(
   return Number((((currentRev - prevRev) / prevRev) * 100).toFixed(1));
 }
 
-function getDimValue(
+export function getOlapDimValue(
   tx: UnifiedTransaction,
   productByName: Map<string, UnifiedProduct>,
   dim: OlapRowDim | OlapColDim,
@@ -149,6 +162,12 @@ function getDimValue(
       const cleanName = tx.productName.replace(/\s*\([^)]+\)\s*$/, "");
       return productByName.get(cleanName)?.category || "General";
     }
+    case "customer":
+      return tx.customerEmail && !tx.customerEmail.endsWith(".loxada.com")
+        ? `${tx.customerName} (${tx.customerEmail})`
+        : tx.customerName || tx.customerId || "Guest Customer";
+    case "product":
+      return tx.productName.replace(/\s*\([^)]+\)\s*$/, "") || tx.productName;
     case "year":
       return year;
     case "quarter":
@@ -170,6 +189,7 @@ function buildPivotResult<T>(
   getCol: (item: T) => string,
   getMetrics: (item: T) => { primary: number; secondary: number; count: number },
   isAverageMeasure: boolean,
+  sortBy: "value_desc" | "alpha" = "alpha",
 ): OlapPivotResult {
   const sumMap: Record<
     string,
@@ -256,8 +276,13 @@ function buildPivotResult<T>(
     cnt: grandCnt,
   });
 
+  const sortedRows =
+    sortBy === "value_desc"
+      ? [...rows].sort((a, b) => (rowTotals[b] ?? 0) - (rowTotals[a] ?? 0))
+      : rows;
+
   return {
-    rows,
+    rows: sortedRows,
     cols,
     matrix,
     rowTotals,
@@ -265,6 +290,72 @@ function buildPivotResult<T>(
     grandTotal,
     cellCount: items.length,
   };
+}
+
+export function filterOlapTransactions(
+  transactions: UnifiedTransaction[],
+  products: UnifiedProduct[],
+  filters: OlapFilter,
+): UnifiedTransaction[] {
+  const productByName = new Map<string, UnifiedProduct>();
+  for (const p of products) {
+    productByName.set(p.name, p);
+  }
+
+  const timeFiltered = filters.timeframe
+    ? filterTransactionsByTimeframe(transactions, filters.timeframe)
+    : transactions;
+
+  const qSearch = (filters.search || "").toLowerCase().trim();
+
+  return timeFiltered.filter((tx) => {
+    if (filters.excludeAnime && tx.orgSlug === "anime") return false;
+    if (!filters.includeCancelled && !isRealizedTransaction(tx)) return false;
+    if (
+      filters.orgSlug &&
+      filters.orgSlug !== "all" &&
+      tx.orgSlug !== filters.orgSlug
+    ) {
+      return false;
+    }
+    const d = new Date(tx.txDate);
+    const y = String(d.getUTCFullYear());
+    const mNum = d.getUTCMonth() + 1;
+    const q = `Q${Math.ceil(mNum / 3)}`;
+    const ym = `${y}-${String(mNum).padStart(2, "0")}`;
+
+    if (filters.year && filters.year !== "all" && y !== filters.year) {
+      return false;
+    }
+    if (filters.quarter && filters.quarter !== "all" && q !== filters.quarter) {
+      return false;
+    }
+    if (filters.month && filters.month !== "all" && ym !== filters.month) {
+      return false;
+    }
+    if (
+      filters.series &&
+      filters.series !== "all" &&
+      tx.titleName !== filters.series
+    ) {
+      return false;
+    }
+    if (filters.category && filters.category !== "all") {
+      const cleanName = tx.productName.replace(/\s*\([^)]+\)\s*$/, "");
+      const cat = productByName.get(cleanName)?.category || "General";
+      if (cat !== filters.category) return false;
+    }
+    if (qSearch) {
+      const matches =
+        tx.customerName.toLowerCase().includes(qSearch) ||
+        tx.customerEmail.toLowerCase().includes(qSearch) ||
+        tx.productName.toLowerCase().includes(qSearch) ||
+        tx.titleName.toLowerCase().includes(qSearch) ||
+        tx.externalTxId.toLowerCase().includes(qSearch);
+      if (!matches) return false;
+    }
+    return true;
+  });
 }
 
 export function computeOlapPivot(
@@ -280,43 +371,12 @@ export function computeOlapPivot(
     productByName.set(p.name, p);
   }
 
-  const timeFiltered = filters.timeframe
-    ? filterTransactionsByTimeframe(transactions, filters.timeframe)
-    : transactions;
-
-  const filtered = timeFiltered.filter((tx) => {
-    if (filters.excludeAnime && tx.orgSlug === "anime") return false;
-    if (!filters.includeCancelled && !isRealizedTransaction(tx)) return false;
-    if (
-      filters.orgSlug &&
-      filters.orgSlug !== "all" &&
-      tx.orgSlug !== filters.orgSlug
-    ) {
-      return false;
-    }
-    const d = new Date(tx.txDate);
-    const y = String(d.getUTCFullYear());
-    const q = `Q${Math.ceil((d.getUTCMonth() + 1) / 3)}`;
-    if (filters.year && filters.year !== "all" && y !== filters.year) {
-      return false;
-    }
-    if (filters.quarter && filters.quarter !== "all" && q !== filters.quarter) {
-      return false;
-    }
-    if (
-      filters.series &&
-      filters.series !== "all" &&
-      tx.titleName !== filters.series
-    ) {
-      return false;
-    }
-    return true;
-  });
+  const filtered = filterOlapTransactions(transactions, products, filters);
 
   return buildPivotResult(
     filtered,
-    (tx) => getDimValue(tx, productByName, rowDim),
-    (tx) => getDimValue(tx, productByName, colDim),
+    (tx) => getOlapDimValue(tx, productByName, rowDim),
+    (tx) => getOlapDimValue(tx, productByName, colDim),
     (tx) => ({
       primary:
         measure === "units_sold"
@@ -328,6 +388,7 @@ export function computeOlapPivot(
       count: 1,
     }),
     measure === "avg_order_usd",
+    filters.sortBy ?? "value_desc",
   );
 }
 

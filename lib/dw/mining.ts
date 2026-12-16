@@ -287,20 +287,19 @@ export function generateLivePrescriptiveDecisions(
   );
   if (merchTxs.length >= 10) {
     const cancelRate = (merchCancelled.length / merchTxs.length) * 100;
-    const retUsd = merchReturns.reduce((s, r) => s + r.refundAmountUsd, 0);
+    const returnRate = (merchReturns.length / merchTxs.length) * 100;
     if (cancelRate >= 8 || merchReturns.length >= 10) {
-      const lostUsd = merchCancelled.reduce((s, t) => s + t.totalAmountUsd, 0);
       list.push({
         id: "live-merch-cancellations",
-        title: "Plug Merchandise Returns & Checkout Cancellation Leak",
+        title: "Reduce Merchandise Cancellations & Returns",
         category: "pricing_promo",
         targetOrgSlug: "merchandise",
         supportingMetrics: {
           "Cancellation Rate": `${cancelRate.toFixed(1)}%`,
-          "Completed Returns": merchReturns.length,
-          "Leaked Value": `$${Math.round(lostUsd + retUsd).toLocaleString()}`,
+          "Cancelled Items": merchCancelled.length,
+          "Returned Orders": `${merchReturns.length} (${returnRate.toFixed(1)}%)`,
         },
-        recommendationText: `${merchCancelled.length} cancelled order items ($${lostUsd.toFixed(0)}) and ${merchReturns.length} returns ($${retUsd.toFixed(0)}) are draining Merchandise margin. Audit 3-day pre-ship delays and top return reasons.`,
+        recommendationText: `${merchCancelled.length} cancelled order items and ${merchReturns.length} returns are cutting into Merchandise profits. Ask the Merch team to review pre-shipping wait times and why returns spiked in December.`,
         status: "pending",
       });
     }
@@ -320,14 +319,14 @@ export function generateLivePrescriptiveDecisions(
   ) {
     list.push({
       id: "live-merch-catalog-concentration",
-      title: "De-Risk Unvarianted Merch Catalog & Single-Supplier Reliance",
+      title: "Add Backup Suppliers & Size Stock Tracking",
       category: "inventory_restock",
       targetOrgSlug: "merchandise",
       supportingMetrics: {
-        "Tracked Variant SKUs": `${trackedProds}/${merchProducts.length}`,
-        "Active PO Suppliers": `${activeSuppliers}/6`,
+        "Items Tracking Sizes": `${trackedProds} of ${merchProducts.length}`,
+        "Active Restock Suppliers": `${activeSuppliers} of 6`,
       },
-      recommendationText: `${merchProducts.length - trackedProds} Merchandise items lack size variant stock tracking while ${activeSuppliers} supplier fulfilled all POs. Onboard additional verified suppliers and diversify beyond My Hero Academia.`,
+      recommendationText: `${merchProducts.length - trackedProds} Merchandise products do not track stock per size (XS–XL), and only ${activeSuppliers} supplier handled all restock orders. Consider onboarding backup suppliers and adding size counts to best-sellers.`,
       status: "pending",
     });
   }
@@ -343,14 +342,14 @@ export function generateLivePrescriptiveDecisions(
   if (pendingAnimePay.length > 0 || expiringAnime > 0) {
     list.push({
       id: "live-anime-payments",
-      title: "Verify Pending Anime GCash Payments & Renewals",
+      title: "Remind Anime Team to Verify Pending Receipts",
       category: "anime_license",
       targetOrgSlug: "anime",
       supportingMetrics: {
-        "Pending Payments": pendingAnimePay.length,
-        "Expiring (7d)": expiringAnime,
+        "Pending Receipts": pendingAnimePay.length,
+        "Expiring Soon (7d)": expiringAnime,
       },
-      recommendationText: `${pendingAnimePay.length} Anime payment request(s) await receipt verification and ${expiringAnime} subscription(s) renew within 7 days.`,
+      recommendationText: `${pendingAnimePay.length} Anime payment receipt(s) are waiting for confirmation and ${expiringAnime} subscription(s) renew within 7 days.`,
       status: "pending",
     });
   }
@@ -363,15 +362,15 @@ export function generateLivePrescriptiveDecisions(
     const overlap = extra?.crossOrgOverlapCount ?? 0;
     list.push({
       id: "live-manga-merch-synergy",
-      title: `Bridge Audience Silos via Top Manga IP: ${topManga.titleName}`,
+      title: `Launch Merch or Anime Tie-In for Top Manga: ${topManga.titleName}`,
       category: "merchandise_drop",
       targetOrgSlug: "merchandise",
       supportingMetrics: {
-        "Series Follows": topManga.followsOrFavorites,
-        "Chapters Live": topManga.episodeOrChapterCount,
-        "Cross-Org Overlap": `${overlap} shared buyers`,
+        "Manga Readers Following": topManga.followsOrFavorites,
+        "Published Chapters": topManga.episodeOrChapterCount,
+        "Multi-Brand Buyers": `${overlap} shared`,
       },
-      recommendationText: `"${topManga.titleName}" leads Manga engagement (${topManga.followsOrFavorites} follows) while cross-division buyer overlap is ${overlap}. Bundle official LOXADA ACM merch and Anime shorts to convert Manga readers across divisions.`,
+      recommendationText: `"${topManga.titleName}" leads Manga reader demand (${topManga.followsOrFavorites} follows), while ${overlap} buyers shop across both Manga and Merch. Suggest creating official apparel or short promo tie-ins so Manga fans discover your other stores.`,
       status: "pending",
     });
   }

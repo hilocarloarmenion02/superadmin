@@ -2,7 +2,7 @@
 
 import { useWorkspace } from "@/components/loxada/admin-shell";
 import { ForecastLineChartSvg } from "@/components/loxada/charts";
-import { Badge } from "@/components/ui/badge";
+import { AnalyticsVerdict } from "@/components/loxada/verdict-banner";
 import { Button } from "@/components/ui/button";
 import {
   Card,
@@ -19,7 +19,6 @@ import {
 import { PrescriptiveDecision } from "@/lib/types";
 import {
   AlertTriangle,
-  CheckCircle2,
   History,
   Layers,
   Sparkles,
@@ -54,10 +53,7 @@ export default function InsightsPage() {
     [snapshot.transactions, snapshot.subscriptionFacts],
   );
 
-  const handleDecision = async (
-    decision: PrescriptiveDecision,
-    status: "approved" | "dismissed",
-  ) => {
+  const handleDismiss = async (decision: PrescriptiveDecision) => {
     setBusyId(decision.id);
     setStatusMessage(null);
     try {
@@ -71,17 +67,12 @@ export default function InsightsPage() {
           targetOrgSlug: decision.targetOrgSlug,
           recommendationText: decision.recommendationText,
           supportingMetrics: decision.supportingMetrics,
-          status,
+          status: "dismissed",
         }),
       });
       if (res.ok) {
-        setStatusMessage(
-          `Saved "${decision.title}" as ${status.toUpperCase()}.`,
-        );
+        setStatusMessage(`Hid suggestion: "${decision.title}".`);
         router.refresh();
-      } else {
-        const err = await res.json().catch(() => ({}));
-        setStatusMessage(err.error || "Failed to update recommendation.");
       }
     } finally {
       setBusyId(null);
@@ -92,38 +83,44 @@ export default function InsightsPage() {
     <div className="space-y-6">
       <div>
         <h1 className="text-2xl font-bold tracking-tight">
-          Executive Intelligence, Forecasts &amp; Recommendations
+          Business Insights, Forecasts &amp; Advice
         </h1>
         <p className="text-sm text-muted-foreground">
-          Unites Descriptive cross-org IP coverage, Diagnostic SCD2 price
-          impacts, Predictive OLS &amp; stockout runway, and Prescriptive owner
-          decisions.
+          Plain-language takeaways showing missed cross-brand opportunities,
+          stock runout timing, price history, buyer loyalty tiers, and suggested
+          moves for your department teams.
         </p>
       </div>
 
-      {/* 1. Cross-Company IP Gap Matrix */}
+      {/* 1. Cross-Company Opportunities */}
       <Card>
-        <CardHeader>
-          <CardTitle className="text-base flex items-center gap-2">
-            <Layers className="h-4 w-4 text-indigo-500" />
-            Cross-Company Franchise &amp; IP Gap Matrix
-          </CardTitle>
-          <CardDescription>
-            Identifies high-demand Manga IPs lacking official Anime episodes or
-            LOXADA ACM merchandise lines
-          </CardDescription>
+        <CardHeader className="space-y-2.5">
+          <div>
+            <CardTitle className="text-base flex items-center gap-2">
+              <Layers className="h-4 w-4 text-indigo-500" />
+              Which Hit Titles Are Missing Merch or Anime?
+            </CardTitle>
+            <CardDescription>
+              Matches top Manga &amp; Merchandise series across all three divisions to spot untapped revenue
+            </CardDescription>
+          </div>
+          <AnalyticsVerdict
+            level="watch"
+            headline="High-demand titles are isolated inside single stores"
+            detail="Your #1 Merch series has no Anime adaptation, and your top-followed Manga titles have no Merch items or Anime episodes yet."
+          />
         </CardHeader>
         <CardContent>
           <div className="overflow-x-auto">
             <table className="w-full text-xs">
               <thead>
                 <tr className="border-b text-left text-muted-foreground">
-                  <th className="py-2 pr-3">Franchise / Series</th>
-                  <th className="py-2 pr-3">Manga Follows</th>
+                  <th className="py-2 pr-3">Title / Series</th>
+                  <th className="py-2 pr-3">Manga Readers Following</th>
                   <th className="py-2 pr-3">Anime Episodes</th>
                   <th className="py-2 pr-3">Anime Rating</th>
                   <th className="py-2 pr-3">Merch Revenue</th>
-                  <th className="py-2">Diagnostic Opportunity</th>
+                  <th className="py-2">Missed Opportunity</th>
                 </tr>
               </thead>
               <tbody>
@@ -147,7 +144,7 @@ export default function InsightsPage() {
                       {money(row.merchRevenueUsd)}
                     </td>
                     <td className="py-2.5">
-                      <span className="inline-block rounded bg-amber-500/10 px-2 py-0.5 text-[11px] text-amber-700 dark:text-amber-300">
+                      <span className="inline-block rounded bg-amber-500/10 px-2 py-0.5 text-[11px] text-amber-700 dark:text-amber-300 select-none">
                         {row.gapNote}
                       </span>
                     </td>
@@ -159,18 +156,24 @@ export default function InsightsPage() {
         </CardContent>
       </Card>
 
-      {/* 2. Predictive Outlook + Days-to-Stockout Runway */}
+      {/* 2. Forecast + When Stock Runs Out */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
         <Card className="lg:col-span-6">
-          <CardHeader>
-            <CardTitle className="text-base flex items-center gap-2">
-              <TrendingUp className="h-4 w-4 text-emerald-500" />
-              3-Month Revenue Forecast (OLS Regression)
-            </CardTitle>
-            <CardDescription>
-              Historical monthly realized trajectory paired with projected upper/lower
-              confidence bounds
-            </CardDescription>
+          <CardHeader className="space-y-2.5">
+            <div>
+              <CardTitle className="text-base flex items-center gap-2">
+                <TrendingUp className="h-4 w-4 text-emerald-500" />
+                3-Month Sales Forecast
+              </CardTitle>
+              <CardDescription>
+                Estimates the next 3 months of sales based on past monthly trends
+              </CardDescription>
+            </div>
+            <AnalyticsVerdict
+              level="good"
+              headline="Projected range across next quarter"
+              detail="Shows expected monthly sales (dashed line) alongside an 8%–24% normal high/low confidence band."
+            />
           </CardHeader>
           <CardContent className="space-y-4">
             <ForecastLineChartSvg
@@ -198,15 +201,29 @@ export default function InsightsPage() {
         </Card>
 
         <Card className="lg:col-span-6">
-          <CardHeader>
-            <CardTitle className="text-base flex items-center gap-2">
-              <AlertTriangle className="h-4 w-4 text-amber-500" />
-              Days-to-Stockout Runway
-            </CardTitle>
-            <CardDescription>
-              Physical inventory depletion velocity calculated from trailing
-              order demand
-            </CardDescription>
+          <CardHeader className="space-y-2.5">
+            <div>
+              <CardTitle className="text-base flex items-center gap-2">
+                <AlertTriangle className="h-4 w-4 text-amber-500" />
+                When Will Fast-Selling Items Run Out?
+              </CardTitle>
+              <CardDescription>
+                Estimates days left before zero stock based on recent daily sales speed
+              </CardDescription>
+            </div>
+            <AnalyticsVerdict
+              level={
+                (intel?.stockoutRunway ?? []).some((r) => r.estDaysLeft <= 21)
+                  ? "watch"
+                  : "good"
+              }
+              headline={
+                (intel?.stockoutRunway ?? []).length > 0
+                  ? `${intel?.stockoutRunway.length} item(s) within 90-day sellout window`
+                  : "No urgent sellouts expected soon"
+              }
+              detail="Items with 21 days or less left should be reordered early to cover supplier restock lead time (10 days)."
+            />
           </CardHeader>
           <CardContent>
             {intel?.stockoutRunway?.length ? (
@@ -215,10 +232,10 @@ export default function InsightsPage() {
                   <thead>
                     <tr className="border-b text-left text-muted-foreground">
                       <th className="py-2 pr-3">Product</th>
-                      <th className="py-2 pr-3">Variant</th>
+                      <th className="py-2 pr-3">Size / Edition</th>
                       <th className="py-2 pr-3">On Hand</th>
-                      <th className="py-2 pr-3">Daily Burn</th>
-                      <th className="py-2 text-right">Est. Runway</th>
+                      <th className="py-2 pr-3">Sold / Day</th>
+                      <th className="py-2 text-right">Days Left</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -235,14 +252,15 @@ export default function InsightsPage() {
                           {row.avgDailyUnits.toFixed(2)}/d
                         </td>
                         <td className="py-2 text-right">
-                          <Badge
-                            variant={
-                              row.estDaysLeft <= 14 ? "destructive" : "secondary"
-                            }
-                            className="font-mono text-[10px]"
+                          <span
+                            className={`inline-block rounded px-2 py-0.5 font-mono text-[10px] font-semibold select-none ${
+                              row.estDaysLeft <= 21
+                                ? "bg-rose-500/15 text-rose-700 dark:text-rose-300"
+                                : "bg-amber-500/15 text-amber-700 dark:text-amber-300"
+                            }`}
                           >
                             {row.estDaysLeft} days
-                          </Badge>
+                          </span>
                         </td>
                       </tr>
                     ))}
@@ -251,24 +269,23 @@ export default function InsightsPage() {
               </div>
             ) : (
               <p className="text-xs text-muted-foreground py-8 text-center">
-                No fast-depleting physical variants currently below 90-day
-                runway.
+                No tracked items are on pace to sell out within 90 days.
               </p>
             )}
           </CardContent>
         </Card>
       </div>
 
-      {/* 3. SCD2 Price Change Impact + Customer RFM & Association Rules */}
+      {/* 3. Price History + Customer Loyalty Tiers + What Customers Buy Together */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
         <Card className="lg:col-span-4">
           <CardHeader>
             <CardTitle className="text-base flex items-center gap-2">
               <History className="h-4 w-4 text-indigo-500" />
-              SCD Type 2 Price Changes
+              Product Price Changes Over Time
             </CardTitle>
             <CardDescription>
-              Historical price revisions tracked across dim_product versions
+              Automatically logs old vs. new prices whenever items are updated between warehouse syncs
             </CardDescription>
           </CardHeader>
           <CardContent className="space-y-2.5 text-xs">
@@ -294,8 +311,7 @@ export default function InsightsPage() {
               ))
             ) : (
               <p className="text-muted-foreground">
-                No historical price transitions recorded in dim_product SCD2
-                yet. Future catalog price edits appear here automatically.
+                No price changes detected between warehouse syncs yet.
               </p>
             )}
           </CardContent>
@@ -305,11 +321,10 @@ export default function InsightsPage() {
           <CardHeader>
             <CardTitle className="text-base flex items-center gap-2">
               <Users className="h-4 w-4 text-sky-500" />
-              RFM Customer Segmentation
+              Customer Loyalty Tiers
             </CardTitle>
             <CardDescription>
-              Recency, Frequency &amp; Spend tier distribution across unified
-              buyers
+              Groups buyers by how recently, often, and much they spend
             </CardDescription>
           </CardHeader>
           <CardContent className="space-y-2.5 text-xs">
@@ -340,19 +355,18 @@ export default function InsightsPage() {
         <Card className="lg:col-span-4">
           <CardHeader>
             <CardTitle className="text-base">
-              Market Basket &amp; Cross-Org Affinity
+              What Buyers Purchase Together
             </CardTitle>
             <CardDescription>
-              Co-occurrence rules across order items and shared buyer emails
+              Cross-store buyer overlap and frequent multi-item order pairs
             </CardDescription>
           </CardHeader>
           <CardContent className="space-y-2.5 text-xs">
             {intel?.audienceHealth &&
               intel.audienceHealth.crossOrgOverlapCount === 0 && (
                 <div className="rounded-lg border border-amber-500/30 bg-amber-500/10 p-2.5 text-[11px] text-amber-700 dark:text-amber-300">
-                  Zero verified buyer overlap detected between Manga and
-                  Merchandise storefronts — cross-store bundle promotions are an
-                  untapped growth channel.
+                  0 shared buyers between Manga and Merchandise stores — fans of
+                  your books are not yet buying merchandise.
                 </div>
               )}
             {basketRules.slice(0, 4).map((rule) => (
@@ -364,8 +378,8 @@ export default function InsightsPage() {
                   {rule.antecedent} → {rule.consequent}
                 </div>
                 <div className="text-[11px] text-muted-foreground">
-                  Support {rule.supportPct}% • Confidence {rule.confidencePct}%
-                  • Lift {rule.lift}x
+                  Bought together in {rule.supportPct}% of orders •{" "}
+                  {rule.confidencePct}% follow-through
                 </div>
               </div>
             ))}
@@ -373,21 +387,20 @@ export default function InsightsPage() {
         </Card>
       </div>
 
-      {/* 4. Prescriptive Owner Moves */}
+      {/* 4. Read-Only Advisory Suggestions */}
       <Card>
         <CardHeader>
           <CardTitle className="text-base flex items-center gap-2">
             <Sparkles className="h-4 w-4 text-indigo-500" />
-            Prescriptive Owner Decisions ({snapshot.decisions.length})
+            Suggested Actions for Department Teams ({snapshot.decisions.length})
           </CardTitle>
           <CardDescription>
-            Approve or dismiss actions synthesized from profitability, supplier
-            risk, and engagement data
+            Read-only executive suggestions — review and share with the corresponding department admins (no changes are pushed automatically to department databases)
           </CardDescription>
         </CardHeader>
         <CardContent className="space-y-3">
           {statusMessage && (
-            <div className="rounded-lg border border-emerald-500/30 bg-emerald-500/10 p-3 text-xs text-emerald-700 dark:text-emerald-300">
+            <div className="rounded-lg border bg-muted p-3 text-xs text-muted-foreground">
               {statusMessage}
             </div>
           )}
@@ -400,50 +413,35 @@ export default function InsightsPage() {
                 <div className="flex items-start justify-between gap-2">
                   <div>
                     <div className="flex items-center gap-2">
-                      <Badge variant="outline" className="text-[10px]">
-                        {d.category}
-                      </Badge>
-                      <Badge
-                        variant={
-                          d.status === "approved"
-                            ? "secondary"
-                            : d.status === "dismissed"
-                              ? "outline"
-                              : "default"
-                        }
-                        className="text-[10px] uppercase"
+                      <span
+                        className={`rounded px-2 py-0.5 text-[10px] font-bold uppercase select-none ${
+                          d.id === "live-merch-cancellations"
+                            ? "bg-rose-500/15 text-rose-700 dark:text-rose-300"
+                            : "bg-indigo-500/15 text-indigo-700 dark:text-indigo-300"
+                        }`}
                       >
-                        {d.status}
-                      </Badge>
+                        {d.id === "live-merch-cancellations"
+                          ? "Urgent Advice"
+                          : "Suggested Move"}
+                      </span>
+                      <span className="text-[11px] text-muted-foreground capitalize">
+                        Target: {d.targetOrgSlug} team
+                      </span>
                     </div>
                     <h3 className="font-semibold text-sm mt-1.5">{d.title}</h3>
                   </div>
-                  <div className="flex items-center gap-1 shrink-0">
-                    {d.status !== "approved" && (
-                      <Button
-                        size="sm"
-                        variant="default"
-                        className="h-7 text-xs gap-1"
-                        disabled={busyId === d.id}
-                        onClick={() => handleDecision(d, "approved")}
-                      >
-                        <CheckCircle2 className="h-3.5 w-3.5" />
-                        Approve
-                      </Button>
-                    )}
-                    {d.status !== "dismissed" && (
-                      <Button
-                        size="sm"
-                        variant="ghost"
-                        className="h-7 text-xs gap-1"
-                        disabled={busyId === d.id}
-                        onClick={() => handleDecision(d, "dismissed")}
-                      >
-                        <XCircle className="h-3.5 w-3.5" />
-                        Dismiss
-                      </Button>
-                    )}
-                  </div>
+                  {d.status !== "dismissed" && (
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      className="h-7 text-xs gap-1 text-muted-foreground shrink-0"
+                      disabled={busyId === d.id}
+                      onClick={() => handleDismiss(d)}
+                    >
+                      <XCircle className="h-3.5 w-3.5" />
+                      Hide
+                    </Button>
+                  )}
                 </div>
                 <p className="text-muted-foreground leading-relaxed">
                   {d.recommendationText}

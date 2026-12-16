@@ -7,7 +7,8 @@ import { Suspense } from "react";
 function NewProductInner() {
   const searchParams = useSearchParams();
   const org = searchParams.get("org") || undefined;
-  return <ProductForm mode="create" defaultOrgSlug={org} />;
+  const series = searchParams.get("series") || undefined;
+  return <ProductForm mode="create" defaultOrgSlug={org} defaultSeriesTitle={series} />;
 }
 
 export default function NewProductPage() {

@@ -23,7 +23,7 @@ import {
   X,
 } from "lucide-react";
 import { useRouter } from "next/navigation";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 
 type InventoryTab = "stock" | "runway" | "movements" | "pos";
 
@@ -45,6 +45,17 @@ export default function InventoryPage() {
   const [visibleProducts, setVisibleProducts] = useState(100);
   const [visibleVariants, setVisibleVariants] = useState(50);
   const [visibleMovements, setVisibleMovements] = useState(50);
+
+  useEffect(() => {
+    const sp = new URLSearchParams(window.location.search);
+    const tab = sp.get("tab") as InventoryTab | null;
+    if (tab && ["stock", "runway", "movements", "pos"].includes(tab)) {
+      setActiveTab(tab);
+    }
+    if (sp.get("low") === "1") {
+      setLowStockOnly(true);
+    }
+  }, []);
   const [adjusting, setAdjusting] = useState<AdjustTarget | null>(null);
   const [newStockQty, setNewStockQty] = useState("0");
   const [reason, setReason] = useState("Restock audit adjustment");

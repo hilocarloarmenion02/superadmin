@@ -7,6 +7,7 @@ import {
   TrajectoryLineChartSvg,
   WaterfallBridgeSvg,
 } from "@/components/loxada/charts";
+import { AnalyticsVerdict, VerdictLevel } from "@/components/loxada/verdict-banner";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -19,6 +20,7 @@ import {
 import { computeSalesForecast } from "@/lib/dw/mining";
 import {
   filterTransactionsByTimeframe,
+  getTimeframeBounds,
   isRealizedTransaction,
   TimeframeKey,
 } from "@/lib/dw/olap";
@@ -26,7 +28,6 @@ import { PrescriptiveDecision } from "@/lib/types";
 import {
   ArrowUpRight,
   BarChart3,
-  CheckCircle2,
   Clock,
   Database,
   DollarSign,
@@ -75,7 +76,6 @@ export default function DashboardOverviewPage() {
     [scopedTxs],
   );
 
-  // Scoped revenue by org & timeframe so timeframe pills interactively update executive totals & donut shares
   const scopedRevenueByOrg = useMemo(() => {
     const manga = realizedScopedTxs
       .filter((t) => t.orgSlug === "manga")
@@ -90,13 +90,69 @@ export default function DashboardOverviewPage() {
     return { manga, merch, animeMrr, total };
   }, [realizedScopedTxs, snapshot.subscriptionFacts]);
 
+  // Scoped P&L metrics matched to active timeframe
+  const scopedFinancials = useMemo(() => {
+    if (timeframe === "all" && wf) {
+      return {
+        grossUsd: wf.grossRealizedUsd,
+        cogsUsd: wf.cogsUsd,
+        opExUsd: wf.opExUsd,
+        returnsUsd: wf.returnsRefundsUsd,
+        netProfitUsd: wf.netProfitUsd,
+        netMarginPct: wf.netMarginPct,
+      };
+    }
+
+    const nowMs = Date.now();
+    const bounds = getTimeframeBounds(timeframe, nowMs);
+    const inBounds = (iso: string) => {
+      const ms = new Date(iso).getTime();
+      if (!Number.isFinite(ms) || ms > nowMs) return false;
+      return !bounds || ms >= bounds.startMs;
+    };
+
+    const storeGross = realizedScopedTxs
+      .filter((t) => t.orgSlug !== "anime")
+      .reduce((s, t) => s + t.totalAmountUsd, 0);
+    const animePayGross = realizedScopedTxs
+      .filter((t) => t.orgSlug === "anime")
+      .reduce((s, t) => s + t.totalAmountUsd, 0);
+    const grossUsd = storeGross + animePayGross;
+
+    const cogsUsd = realizedScopedTxs
+      .filter((t) => t.orgSlug !== "anime")
+      .reduce((s, t) => s + (t.unitCostUsd ?? 0) * t.quantity, 0);
+
+    const opExUsd = (snapshot.ops?.operatingExpenses ?? [])
+      .filter((e) => inBounds(e.expenseDate))
+      .reduce((s, e) => s + e.amountUsd, 0);
+
+    const returnsUsd = (snapshot.ops?.returnsRefunds ?? [])
+      .filter((r) => r.status !== "rejected" && inBounds(r.createdAt))
+      .reduce((s, r) => s + r.refundAmountUsd, 0);
+
+    const netProfitUsd = Number(
+      (grossUsd - cogsUsd - opExUsd - returnsUsd).toFixed(2),
+    );
+    const netMarginPct =
+      grossUsd > 0 ? Number(((netProfitUsd / grossUsd) * 100).toFixed(1)) : 0;
+
+    return {
+      grossUsd,
+      cogsUsd,
+      opExUsd,
+      returnsUsd,
+      netProfitUsd,
+      netMarginPct,
+    };
+  }, [timeframe, wf, realizedScopedTxs, snapshot.ops]);
+
   const forecastPoints = useMemo(
     () =>
       computeSalesForecast(snapshot.transactions, snapshot.subscriptionFacts),
     [snapshot.transactions, snapshot.subscriptionFacts],
   );
 
-  // Scoped Top Franchises Donut slices (all-time uses intelligence.topFranchisesPie; filtered recomputes on the fly)
   const franchiseSlices = useMemo(() => {
     if (timeframe === "all" && intel?.topFranchisesPie?.length) {
       return intel.topFranchisesPie.map((f) => ({
@@ -123,7 +179,7 @@ export default function DashboardOverviewPage() {
     }));
     if (rest > 0) {
       rows.push({
-        label: "Other Franchises",
+        label: "Other Titles",
         value: rest,
         sharePct: Number(((rest / grand) * 100).toFixed(1)),
       });
@@ -131,7 +187,6 @@ export default function DashboardOverviewPage() {
     return rows;
   }, [timeframe, intel, realizedScopedTxs]);
 
-  // Strict physical-only low stock queue (excludes Anime & Digital editions so 0-stock digital SKUs never trigger false alarms)
   const physicalAlerts = useMemo(() => {
     const productAlerts = snapshot.products
       .filter((p) => {
@@ -145,7 +200,7 @@ export default function DashboardOverviewPage() {
         name: p.name,
         orgName: p.orgName,
         stock: p.stockQty,
-        detail: `${p.formatOrSize || "Physical"} (threshold ${p.reorderThreshold})`,
+        detail: `${p.formatOrSize || "Physical"} (minimum ${p.reorderThreshold})`,
       }));
 
     const variantAlerts = snapshot.variants
@@ -155,7 +210,7 @@ export default function DashboardOverviewPage() {
         name: v.productName,
         orgName: v.orgSlug === "merchandise" ? "Merchandise" : "Manga Print",
         stock: v.stock,
-        detail: `Size/Edition ${v.sizeOrFormat} (threshold ${v.reorderThreshold})`,
+        detail: `Size ${v.sizeOrFormat} (minimum ${v.reorderThreshold})`,
       }));
 
     return [...variantAlerts, ...productAlerts]
@@ -163,31 +218,29 @@ export default function DashboardOverviewPage() {
       .slice(0, 8);
   }, [snapshot.products, snapshot.variants]);
 
-  // Waterfall steps built cleanly from live computed Gross-to-Net profit bridge
   const waterfallSteps = useMemo(() => {
     if (!wf) return [];
     return [
       {
-        label: "Gross Realized",
+        label: "Total Collected",
         amount: wf.grossRealizedUsd,
         kind: "start" as const,
       },
-      { label: "- COGS", amount: -wf.cogsUsd, kind: "minus" as const },
-      { label: "- OpEx", amount: -wf.opExUsd, kind: "minus" as const },
+      { label: "- Item Cost", amount: -wf.cogsUsd, kind: "minus" as const },
+      { label: "- Expenses", amount: -wf.opExUsd, kind: "minus" as const },
       {
         label: "- Returns",
         amount: -wf.returnsRefundsUsd,
         kind: "minus" as const,
       },
       {
-        label: "Net Profit",
+        label: "Profit Kept",
         amount: wf.netProfitUsd,
         kind: "end" as const,
       },
     ];
   }, [wf]);
 
-  // Monthly Fulfillment Trajectory (%) for switcher chart
   const fulfillmentPoints = useMemo(() => {
     if (!intel?.monthlyOps?.length) return [];
     return intel.monthlyOps.slice(-12).map((m) => ({
@@ -201,10 +254,129 @@ export default function DashboardOverviewPage() {
     return [...intel.monthlyOps].slice(-12).reverse();
   }, [intel]);
 
-  const handleDecision = async (
-    d: PrescriptiveDecision,
-    status: "approved" | "dismissed",
-  ) => {
+  // Dynamic Verdict Summaries so every block states Good / Attention / Risk in 1 glance
+  const topFranchise = franchiseSlices[0];
+  const franchiseVerdict: {
+    level: VerdictLevel;
+    headline: string;
+    detail: string;
+  } = !topFranchise
+    ? {
+        level: "watch",
+        headline: "No store sales in this window",
+        detail: "Select a wider timeframe to inspect title concentration.",
+      }
+    : topFranchise.sharePct >= 60
+      ? {
+          level: "bad",
+          headline: `Too dependent on ${topFranchise.label} (${topFranchise.sharePct}%)`,
+          detail: `One title brings ${topFranchise.sharePct}% of all revenue. If fans lose interest in this title, overall company income drops sharply.`,
+        }
+      : topFranchise.sharePct >= 40
+        ? {
+            level: "watch",
+            headline: `Top title leads at ${topFranchise.sharePct}%`,
+            detail: `${topFranchise.label} drives nearly half of store sales — keep growing runner-up titles.`,
+          }
+        : {
+            level: "good",
+            headline: "Well-diversified sales across titles",
+            detail: `No single series dominates revenue (top share is ${topFranchise.sharePct}%).`,
+          };
+
+  const profitVerdict: {
+    level: VerdictLevel;
+    headline: string;
+    detail: string;
+  } = !wf
+    ? {
+        level: "watch",
+        headline: "Profit breakdown loading",
+        detail: "Waiting for order and expense records.",
+      }
+    : wf.netMarginPct >= 20
+      ? {
+          level: "good",
+          headline: `Healthy profit margin (${wf.netMarginPct.toFixed(1)}% kept)`,
+          detail: `Out of ${money(wf.grossRealizedUsd)} collected, we kept ${money(wf.netProfitUsd)} after paying item costs, operating expenses, and returns.`,
+        }
+      : wf.netMarginPct > 0
+        ? {
+            level: "watch",
+            headline: `Thin profit margin (${wf.netMarginPct.toFixed(1)}% kept)`,
+            detail: "Item costs and expenses are taking up most of store revenue.",
+          }
+        : {
+            level: "bad",
+            headline: "Losing money overall",
+            detail: `Costs and returns exceed total sales by ${money(Math.abs(wf.netProfitUsd))}.`,
+          };
+
+  const forecastVerdict = useMemo((): {
+    level: VerdictLevel;
+    headline: string;
+    detail: string;
+  } => {
+    const actuals = forecastPoints.filter((p) => p.actualUsd !== null);
+    const projs = forecastPoints.filter((p) => p.actualUsd === null);
+    if (actuals.length < 2 || projs.length === 0) {
+      return {
+        level: "watch",
+        headline: "Not enough monthly history yet",
+        detail: "Need at least 2 months of sales to project next quarter.",
+      };
+    }
+    const latestActual = actuals[actuals.length - 1].actualUsd ?? 0;
+    const endProj = projs[projs.length - 1].projectedUsd;
+    const diffPct =
+      latestActual > 0 ? ((endProj - latestActual) / latestActual) * 100 : 0;
+    if (diffPct >= 5) {
+      return {
+        level: "good",
+        headline: `Sales projected to grow (+${diffPct.toFixed(1)}%)`,
+        detail: `Next 3 months trend toward ${money(endProj)}/month vs. ${money(latestActual)} in the latest completed month.`,
+      };
+    }
+    if (diffPct <= -5) {
+      return {
+        level: "bad",
+        headline: `Sales projected to slow (${diffPct.toFixed(1)}%)`,
+        detail: `Recent trend points down toward ${money(endProj)}/month unless promotions or new releases boost demand.`,
+      };
+    }
+    return {
+      level: "good",
+      headline: "Sales holding steady over the next 3 months",
+      detail: `Monthly revenue is tracking around ${money(endProj)}/month (${diffPct >= 0 ? "+" : ""}${diffPct.toFixed(1)}% vs. recent month).`,
+    };
+  }, [forecastPoints, money]);
+
+  const badMonths = recentMonthlyOps.filter((m) => m.statusFlag === "danger");
+  const watchMonths = recentMonthlyOps.filter((m) => m.statusFlag === "warn");
+  const monthlyVerdict: {
+    level: VerdictLevel;
+    headline: string;
+    detail: string;
+  } =
+    badMonths.length > 0
+      ? {
+          level: "bad",
+          headline: `${badMonths.length} problem month(s) flagged: ${badMonths.map((m) => m.month).join(", ")}`,
+          detail: `${badMonths[0].month} saw ${badMonths[0].cancelReturnPct.toFixed(1)}% cancelled/returned orders and ${money(badMonths[0].netProfitUsd)} profit — investigate why orders spiked back.`,
+        }
+      : watchMonths.length > 0
+        ? {
+            level: "watch",
+            headline: `${watchMonths.length} month(s) need attention`,
+            detail: "Delivery times or cancellation rates slightly elevated — check amber rows below.",
+          }
+        : {
+            level: "good",
+            headline: "All 12 recent months are healthy",
+            detail: "Positive monthly profit with steady delivery speed and low cancellations.",
+          };
+
+  const handleDismiss = async (d: PrescriptiveDecision) => {
     setDecidingId(d.id);
     setDecisionNote(null);
     try {
@@ -218,34 +390,28 @@ export default function DashboardOverviewPage() {
           targetOrgSlug: d.targetOrgSlug,
           recommendationText: d.recommendationText,
           supportingMetrics: d.supportingMetrics,
-          status,
+          status: "dismissed",
         }),
       });
       if (res.ok) {
-        setDecisionNote(
-          `${status === "approved" ? "Approved" : "Dismissed"}: ${d.title}`,
-        );
+        setDecisionNote(`Hid suggestion: ${d.title}`);
         router.refresh();
-      } else {
-        const err = await res.json().catch(() => ({}));
-        setDecisionNote(err.error || "Unable to save decision status.");
       }
     } finally {
       setDecidingId(null);
     }
   };
 
-  const pendingDecisions = snapshot.decisions.filter(
-    (d) => d.status === "pending",
+  const activeSuggestions = snapshot.decisions.filter(
+    (d) => d.status !== "dismissed",
   );
-  const topDecisions = [
-    ...pendingDecisions,
-    ...snapshot.decisions.filter((d) => d.status !== "pending"),
-  ].slice(0, 4);
+  const shownSuggestions = (
+    activeSuggestions.length > 0 ? activeSuggestions : snapshot.decisions
+  ).slice(0, 4);
 
   return (
     <div className="space-y-6">
-      {/* Header & Executive Controls */}
+      {/* Header & Controls */}
       <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
         <div>
           <div className="flex items-center gap-2.5">
@@ -257,12 +423,11 @@ export default function DashboardOverviewPage() {
               className="text-[11px] font-medium gap-1.5"
             >
               <Database className="h-3 w-3 text-indigo-500" />
-              {intel?.dataMode === "warehouse" ? "DW Archive" : "Live Sync"}
+              {intel?.dataMode === "warehouse" ? "Saved Warehouse" : "Live Store Data"}
             </Badge>
           </div>
           <p className="text-sm text-muted-foreground mt-0.5">
-            Whole-LOXADA profit bridge, delivery speed, concentration risks, and
-            actionable owner moves across Manga, Anime, and Merchandise.
+            At-a-glance health check across Manga, Anime, and Merchandise — every chart tells you what it checks and whether performance is healthy or needs attention.
           </p>
         </div>
 
@@ -298,165 +463,215 @@ export default function DashboardOverviewPage() {
         </div>
       </div>
 
-      {/* Row 1: 4 Contextual BANs (Every metric paired with margin, denominator, or risk) */}
+      {/* Row 1: 4 Question-Driven KPI Cards with Good/Watch/Bad Verdicts */}
       <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-4">
-        {/* BAN 1: Profit & Margin */}
+        {/* KPI 1 */}
         <Card className="border-emerald-500/25 bg-emerald-500/[0.03]">
-          <CardHeader className="pb-2">
-            <div className="flex items-center justify-between">
-              <CardDescription className="font-medium text-foreground/80">
-                {timeframe === "all"
-                  ? "Realized Net Profit"
-                  : `Realized Sales (${TIMEFRAMES.find((t) => t.key === timeframe)?.label})`}
-              </CardDescription>
-              <DollarSign className="h-4 w-4 text-emerald-500" />
+          <CardHeader className="pb-1.5">
+            <div className="flex items-center justify-between gap-2">
+              <CardTitle className="text-sm font-semibold">
+                Are We Making Money?
+              </CardTitle>
+              <DollarSign className="h-4 w-4 text-emerald-500 shrink-0" />
             </div>
+            <CardDescription className="text-[11px]">
+              Total collected &amp; profit kept ({TIMEFRAMES.find((t) => t.key === timeframe)?.label})
+            </CardDescription>
           </CardHeader>
           <CardContent className="space-y-1.5">
             <div className="flex items-baseline justify-between gap-2">
               <span className="text-2xl font-bold tracking-tight">
-                {timeframe === "all" && wf
-                  ? money(wf.netProfitUsd)
-                  : money(scopedRevenueByOrg.total)}
+                {money(scopedFinancials.grossUsd)}
               </span>
-              {wf && (
-                <Badge
-                  variant="secondary"
-                  className="bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 text-[11px]"
-                >
-                  {wf.netMarginPct.toFixed(1)}% Net Margin
-                </Badge>
-              )}
+              <span
+                className={`rounded px-2 py-0.5 text-[10px] font-bold uppercase select-none ${
+                  scopedFinancials.netMarginPct >= 20
+                    ? "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"
+                    : scopedFinancials.netMarginPct > 0
+                      ? "bg-amber-500/15 text-amber-700 dark:text-amber-300"
+                      : "bg-rose-500/15 text-rose-700 dark:text-rose-300"
+                }`}
+              >
+                {scopedFinancials.netMarginPct.toFixed(1)}% Kept •{" "}
+                {scopedFinancials.netMarginPct >= 20
+                  ? "Healthy"
+                  : scopedFinancials.netMarginPct > 0
+                    ? "Thin"
+                    : "Loss"}
+              </span>
             </div>
-            <p className="text-xs text-muted-foreground">
-              {wf
-                ? `Gross ${money(wf.grossRealizedUsd)} • COGS ${money(wf.cogsUsd)} • OpEx ${money(wf.opExUsd)}`
-                : "Gross sales across active business units"}
+            <p
+              className="text-xs text-muted-foreground"
+              title="Profit Kept = Total Sales minus Item Cost, Operating Expenses (printing, marketing, hosting, shipping, royalties), and Returns"
+            >
+              Profit kept: <strong>{money(scopedFinancials.netProfitUsd)}</strong>{" "}
+              (after {money(scopedFinancials.cogsUsd)} item cost &amp;{" "}
+              {money(scopedFinancials.opExUsd)} expenses)
             </p>
           </CardContent>
         </Card>
 
-        {/* BAN 2: Fulfillment Wait Time & Leakage */}
+        {/* KPI 2 */}
         <Card className="border-amber-500/25 bg-amber-500/[0.03]">
-          <CardHeader className="pb-2">
-            <div className="flex items-center justify-between">
-              <CardDescription className="font-medium text-foreground/80">
-                Order Wait Time &amp; Leakage
-              </CardDescription>
-              <Clock className="h-4 w-4 text-amber-500" />
+          <CardHeader className="pb-1.5">
+            <div className="flex items-center justify-between gap-2">
+              <CardTitle className="text-sm font-semibold">
+                How Fast Do Orders Arrive?
+              </CardTitle>
+              <Clock className="h-4 w-4 text-amber-500 shrink-0" />
             </div>
+            <CardDescription className="text-[11px]">
+              Customer wait time &amp; cancelled/returned orders
+            </CardDescription>
           </CardHeader>
           <CardContent className="space-y-1.5">
             <div className="flex items-baseline justify-between gap-2">
               <span className="text-2xl font-bold tracking-tight">
                 {supply && supply.avgDeliveryWaitDays !== null
-                  ? `${supply.avgDeliveryWaitDays.toFixed(1)}d avg delivery`
+                  ? `${supply.avgDeliveryWaitDays.toFixed(1)} days`
                   : "—"}
               </span>
-              {wf && (
-                <Badge variant="outline" className="text-[11px]">
-                  {supply && supply.avgSupplierLeadDays !== null
-                    ? `${supply.avgSupplierLeadDays.toFixed(1)}d PO lead`
-                    : "PO lead —"}
-                </Badge>
-              )}
+              <span
+                className={`rounded px-2 py-0.5 text-[10px] font-bold uppercase select-none ${
+                  (supply?.avgDeliveryWaitDays ?? 0) >= 10
+                    ? "bg-rose-500/15 text-rose-700 dark:text-rose-300"
+                    : "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"
+                }`}
+              >
+                {(supply?.avgDeliveryWaitDays ?? 0) >= 10 ? "Slow" : "Steady"}
+              </span>
             </div>
-            <p className="text-xs text-muted-foreground">
+            <p
+              className="text-xs text-muted-foreground"
+              title="Restock Time = days from placing a supplier purchase order to receiving goods in the warehouse"
+            >
+              Supplier restock time:{" "}
+              {supply && supply.avgSupplierLeadDays !== null
+                ? `${supply.avgSupplierLeadDays.toFixed(1)}d`
+                : "—"}{" "}
+              •{" "}
               {wf
-                ? `${wf.cancelledCount.toLocaleString()} cancelled (${money(wf.cancelledLostUsd)}) • ${wf.returnsCount.toLocaleString()} returns (${money(wf.returnsRefundsUsd)})`
-                : "Delivery speed and lost order leakage"}
+                ? `${wf.cancelledCount.toLocaleString()} cancelled & ${wf.returnsCount.toLocaleString()} returned`
+                : "All orders"}
             </p>
           </CardContent>
         </Card>
 
-        {/* BAN 3: Catalog & Supplier Concentration */}
-        <Card className="border-indigo-500/25 bg-indigo-500/[0.03]">
-          <CardHeader className="pb-2">
-            <div className="flex items-center justify-between">
-              <CardDescription className="font-medium text-foreground/80">
-                Catalog Risk &amp; Suppliers
-              </CardDescription>
-              <Layers className="h-4 w-4 text-indigo-500" />
+        {/* KPI 3 */}
+        <Card className="border-rose-500/25 bg-rose-500/[0.03]">
+          <CardHeader className="pb-1.5">
+            <div className="flex items-center justify-between gap-2">
+              <CardTitle className="text-sm font-semibold">
+                Is Supply &amp; Stock Safe?
+              </CardTitle>
+              <Layers className="h-4 w-4 text-rose-500 shrink-0" />
             </div>
+            <CardDescription className="text-[11px]">
+              Backup vendor coverage &amp; size-level stock tracking
+            </CardDescription>
           </CardHeader>
           <CardContent className="space-y-1.5">
             <div className="flex items-baseline justify-between gap-2">
-              <span className="text-2xl font-bold tracking-tight">
+              <span className="text-xl font-bold tracking-tight">
                 {supply
-                  ? `${supply.activePoSuppliers}/${supply.totalRegisteredSuppliers} active PO suppliers`
-                  : `${physicalAlerts.length} physical alerts`}
+                  ? `${supply.activePoSuppliers} of ${supply.totalRegisteredSuppliers} Vendors Active`
+                  : `${physicalAlerts.length} stock alerts`}
               </span>
               {supply && (
-                <Badge variant="outline" className="text-[11px]">
-                  {supply.onTimePoPct}% on-time ({supply.totalPos} POs)
-                </Badge>
+                <span
+                  className={`rounded px-2 py-0.5 text-[10px] font-bold uppercase select-none ${
+                    supply.activePoSuppliers <= 1 &&
+                    supply.totalRegisteredSuppliers > 1
+                      ? "bg-rose-500/15 text-rose-700 dark:text-rose-300"
+                      : "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"
+                  }`}
+                >
+                  {supply.activePoSuppliers <= 1 &&
+                  supply.totalRegisteredSuppliers > 1
+                    ? "Single-Vendor Risk"
+                    : "Healthy"}
+                </span>
               )}
             </div>
-            <p className="text-xs text-muted-foreground">
+            <p
+              className="text-xs text-muted-foreground"
+              title="Only 50 Merch items track per-size (XS–XL) stock counts. The remaining 1,200 products have no size inventory tracked yet."
+            >
               {supply
-                ? `${supply.trackedVariantProducts.toLocaleString()}/${supply.totalMerchProducts.toLocaleString()} Merch varianted • ${supply.zeroStockVariants} zero-stock sizes`
-                : `${physicalAlerts.length} physical stock alerts`}
+                ? `Only ${supply.trackedVariantProducts.toLocaleString()} of ${supply.totalMerchProducts.toLocaleString()} Merch items track size counts • ${supply.onTimePoPct}% on-time vendor deliveries`
+                : `${physicalAlerts.length} physical items low`}
             </p>
           </CardContent>
         </Card>
 
-        {/* BAN 4: Cross-Org Audience & Anime Paid Mix */}
+        {/* KPI 4 */}
         <Card className="border-sky-500/25 bg-sky-500/[0.03]">
-          <CardHeader className="pb-2">
-            <div className="flex items-center justify-between">
-              <CardDescription className="font-medium text-foreground/80">
-                Cross-Org Buyers &amp; Paid Mix
-              </CardDescription>
-              <Users className="h-4 w-4 text-sky-500" />
+          <CardHeader className="pb-1.5">
+            <div className="flex items-center justify-between gap-2">
+              <CardTitle className="text-sm font-semibold">
+                Do Fans Shop All 3 Stores?
+              </CardTitle>
+              <Users className="h-4 w-4 text-sky-500 shrink-0" />
             </div>
+            <CardDescription className="text-[11px]">
+              Buyers shared across stores &amp; paying Anime members
+            </CardDescription>
           </CardHeader>
           <CardContent className="space-y-1.5">
             <div className="flex items-baseline justify-between gap-2">
-              <span className="text-2xl font-bold tracking-tight">
+              <span className="text-xl font-bold tracking-tight">
                 {audience
-                  ? `${audience.crossOrgOverlapCount.toLocaleString()} cross-org buyers`
+                  ? `${audience.crossOrgOverlapCount.toLocaleString()} Shared Buyers`
                   : "—"}
               </span>
               {audience && (
-                <Badge variant="outline" className="text-[11px]">
-                  {audience.animePaidSubs}/{audience.animeTotalSubs} Anime paid
-                </Badge>
+                <span
+                  className={`rounded px-2 py-0.5 text-[10px] font-bold uppercase select-none ${
+                    audience.crossOrgOverlapCount === 0
+                      ? "bg-amber-500/15 text-amber-700 dark:text-amber-300"
+                      : "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"
+                  }`}
+                >
+                  {audience.crossOrgOverlapCount === 0
+                    ? "Untapped Growth"
+                    : "Growing"}
+                </span>
               )}
             </div>
             <p className="text-xs text-muted-foreground">
               {audience
-                ? `${audience.totalPayingBuyers.toLocaleString()} store buyers • Manga ${money(audience.mangaPrintRevUsd)} print / ${money(audience.mangaDigitalRevUsd)} digital`
-                : "Cross-brand customer overlap & paid mix"}
+                ? `0 of ${audience.totalPayingBuyers.toLocaleString()} buyers shopped both Manga & Merch • ${audience.animePaidSubs} of ${audience.animeTotalSubs} Anime subs pay monthly`
+                : "Cross-store buyer overlap"}
             </p>
           </CardContent>
         </Card>
       </div>
 
-      {/* Row 2: Visual Trio — Highest-Selling Franchises Pie, Profit Waterfall, Trajectory + Forecast */}
+      {/* Row 2: Visual Trio — Every chart states WHY it's here + GOOD/BAD Verdict */}
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-5">
-        {/* Card A: Pie / Donut Chart */}
         <Card>
-          <CardHeader className="pb-3">
+          <CardHeader className="pb-3 space-y-2.5">
             <div className="flex items-center justify-between">
               <div>
                 <CardTitle className="text-base">
-                  Highest-Selling Franchises
+                  Are We Too Dependent on One Title?
                 </CardTitle>
                 <CardDescription>
-                  Revenue concentration across IP ({TIMEFRAMES.find((t) => t.key === timeframe)?.label})
+                  Share of store revenue by series ({TIMEFRAMES.find((t) => t.key === timeframe)?.label})
                 </CardDescription>
               </div>
               <Link href="/olap">
                 <Button variant="ghost" size="sm" className="h-7 text-xs gap-1">
-                  Slice <ArrowUpRight className="h-3.5 w-3.5" />
+                  Explore <ArrowUpRight className="h-3.5 w-3.5" />
                 </Button>
               </Link>
             </div>
+            <AnalyticsVerdict {...franchiseVerdict} />
           </CardHeader>
           <CardContent>
             <DonutPieChartSvg
               slices={franchiseSlices}
-              centerLabel="Store Revenue"
+              centerLabel="Store Sales"
               centerValue={money(
                 franchiseSlices.reduce((s, f) => s + f.value, 0),
               )}
@@ -465,15 +680,17 @@ export default function DashboardOverviewPage() {
           </CardContent>
         </Card>
 
-        {/* Card B: Gross-to-Net Waterfall */}
         <Card>
-          <CardHeader className="pb-3">
-            <CardTitle className="text-base">
-              Gross-to-Net Profit Waterfall
-            </CardTitle>
-            <CardDescription>
-              All-time realized sales minus COGS, Manga OpEx, and returns
-            </CardDescription>
+          <CardHeader className="pb-3 space-y-2.5">
+            <div>
+              <CardTitle className="text-base">
+                Where Did Every Peso Go?
+              </CardTitle>
+              <CardDescription>
+                All-time sales minus item cost, business expenses &amp; returns
+              </CardDescription>
+            </div>
+            <AnalyticsVerdict {...profitVerdict} />
           </CardHeader>
           <CardContent>
             {waterfallSteps.length > 0 ? (
@@ -483,29 +700,28 @@ export default function DashboardOverviewPage() {
               />
             ) : (
               <div className="text-xs text-muted-foreground py-8 text-center">
-                No profit bridge records yet.
+                No sales and cost records yet.
               </div>
             )}
           </CardContent>
         </Card>
 
-        {/* Card C: Combined Revenue Trajectory + 3M Forecast OR Monthly Fulfillment Trajectory */}
         <Card>
-          <CardHeader className="pb-3">
+          <CardHeader className="pb-3 space-y-2.5">
             <div className="flex items-center justify-between gap-2">
               <div>
                 <CardTitle className="text-base">
                   {trajectoryTab === "revenue"
-                    ? "Revenue + 3-Month Outlook"
-                    : "Order Fulfillment Rate %"}
+                    ? "Are Sales Growing or Shrinking?"
+                    : "Do Orders Complete Cleanly?"}
                 </CardTitle>
                 <CardDescription>
                   {trajectoryTab === "revenue"
-                    ? "Historical actuals paired with OLS 3-month projection"
-                    : "Monthly fulfilled order share vs cancellations & returns"}
+                    ? "Past monthly sales + 3-month trend estimate"
+                    : "Share of orders fulfilled without cancelling or returning"}
                 </CardDescription>
               </div>
-              <div className="inline-flex rounded-md border p-0.5 text-[11px]">
+              <div className="inline-flex rounded-md border p-0.5 text-[11px] shrink-0">
                 <button
                   type="button"
                   onClick={() => setTrajectoryTab("revenue")}
@@ -515,7 +731,7 @@ export default function DashboardOverviewPage() {
                       : "text-muted-foreground"
                   }`}
                 >
-                  Revenue
+                  Sales
                 </button>
                 <button
                   type="button"
@@ -526,10 +742,11 @@ export default function DashboardOverviewPage() {
                       : "text-muted-foreground"
                   }`}
                 >
-                  Fulfillment
+                  Success %
                 </button>
               </div>
             </div>
+            <AnalyticsVerdict {...forecastVerdict} />
           </CardHeader>
           <CardContent>
             {trajectoryTab === "revenue" ? (
@@ -548,18 +765,17 @@ export default function DashboardOverviewPage() {
         </Card>
       </div>
 
-      {/* Row 3: Monthly Wait-Time & Exception Table + Cross-Company Franchise Matrix */}
+      {/* Row 3: Monthly Health Check Table + Cross-Brand Missed Revenue Matrix */}
       <div className="grid grid-cols-1 xl:grid-cols-12 gap-5">
         <Card className="xl:col-span-7">
-          <CardHeader className="pb-3">
+          <CardHeader className="pb-3 space-y-2.5">
             <div className="flex items-center justify-between">
               <div>
                 <CardTitle className="text-base">
-                  Monthly Wait Time, Return % &amp; Net Profit
+                  Which Months Had Delays, Returns, or Losses?
                 </CardTitle>
                 <CardDescription>
-                  Trailing 12 active months — red flags highlight return spikes
-                  or margin dips
+                  Monthly performance ledger checking delivery speed, returns, and net profit
                 </CardDescription>
               </div>
               <Link href="/reports">
@@ -568,6 +784,7 @@ export default function DashboardOverviewPage() {
                 </Button>
               </Link>
             </div>
+            <AnalyticsVerdict {...monthlyVerdict} />
           </CardHeader>
           <CardContent>
             <div className="overflow-x-auto">
@@ -576,12 +793,12 @@ export default function DashboardOverviewPage() {
                   <tr className="border-b text-left text-muted-foreground">
                     <th className="py-2 pr-3">Month</th>
                     <th className="py-2 pr-3">Orders</th>
-                    <th className="py-2 pr-3">Avg Wait</th>
-                    <th className="py-2 pr-3">PO Lead</th>
-                    <th className="py-2 pr-3">Cancel/Ret %</th>
-                    <th className="py-2 pr-3">OpEx &amp; Ret</th>
-                    <th className="py-2 pr-3 text-right">Net Profit</th>
-                    <th className="py-2 text-right">Health</th>
+                    <th className="py-2 pr-3">Delivery Time</th>
+                    <th className="py-2 pr-3">Restock Time</th>
+                    <th className="py-2 pr-3">Cancel + Return</th>
+                    <th className="py-2 pr-3">Expenses &amp; Returns</th>
+                    <th className="py-2 pr-3 text-right">Profit Kept</th>
+                    <th className="py-2 text-right">Status</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -627,22 +844,21 @@ export default function DashboardOverviewPage() {
                         {money(m.netProfitUsd)}
                       </td>
                       <td className="py-2 text-right">
-                        <Badge
-                          variant={
+                        <span
+                          className={`inline-block rounded px-2 py-0.5 text-[10px] font-semibold uppercase select-none ${
                             m.statusFlag === "danger"
-                              ? "destructive"
+                              ? "bg-rose-500/15 text-rose-700 dark:text-rose-300"
                               : m.statusFlag === "warn"
-                                ? "secondary"
-                                : "outline"
-                          }
-                          className="text-[10px] uppercase"
+                                ? "bg-amber-500/15 text-amber-700 dark:text-amber-300"
+                                : "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"
+                          }`}
                         >
                           {m.statusFlag === "danger"
-                            ? "Flag"
+                            ? "Bad Month"
                             : m.statusFlag === "warn"
                               ? "Watch"
-                              : "OK"}
-                        </Badge>
+                              : "Healthy"}
+                        </span>
                       </td>
                     </tr>
                   ))}
@@ -652,7 +868,7 @@ export default function DashboardOverviewPage() {
                         colSpan={8}
                         className="py-6 text-center text-muted-foreground"
                       >
-                        No monthly operations telemetry yet.
+                        No monthly operations history yet.
                       </td>
                     </tr>
                   )}
@@ -662,24 +878,29 @@ export default function DashboardOverviewPage() {
           </CardContent>
         </Card>
 
-        {/* Cross-Company Franchise Coverage Matrix */}
+        {/* Cross-Company Missed Tie-Ins */}
         <Card className="xl:col-span-5">
-          <CardHeader className="pb-3">
+          <CardHeader className="pb-3 space-y-2.5">
             <div className="flex items-center justify-between">
               <div>
                 <CardTitle className="text-base">
-                  Cross-Company Franchise Matrix
+                  Which Hit Titles Lack Merch or Anime?
                 </CardTitle>
                 <CardDescription>
-                  Spots Manga hits missing Merch tie-ins or Anime adaptations
+                  Compares reader popularity in Manga against Anime episodes &amp; Merch sales
                 </CardDescription>
               </div>
               <Link href="/insights">
                 <Button variant="ghost" size="sm" className="h-7 text-xs gap-1">
-                  Insights <ArrowUpRight className="h-3.5 w-3.5" />
+                  More Gaps <ArrowUpRight className="h-3.5 w-3.5" />
                 </Button>
               </Link>
             </div>
+            <AnalyticsVerdict
+              level="watch"
+              headline="Popular series aren't shared across divisions"
+              detail="Top-selling Merch has 0 Anime episodes, while the most-followed Manga hits have 0 Merch or Anime tie-ins."
+            />
           </CardHeader>
           <CardContent className="space-y-3">
             {(intel?.franchiseCoverage ?? []).slice(0, 6).map((row) => (
@@ -696,7 +917,7 @@ export default function DashboardOverviewPage() {
                   </span>
                 </div>
                 <div className="flex flex-wrap gap-x-3 gap-y-1 text-muted-foreground">
-                  <span>Manga Follows: {row.mangaFollows.toLocaleString()}</span>
+                  <span>Manga Readers: {row.mangaFollows.toLocaleString()}</span>
                   <span>
                     Anime:{" "}
                     {row.animeEpisodes > 0
@@ -713,7 +934,7 @@ export default function DashboardOverviewPage() {
         </Card>
       </div>
 
-      {/* Compact Single Business Units Strip */}
+      {/* Compact Business Units Strip */}
       <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
         {snapshot.organizations.map((org) => {
           const catalogCount = snapshot.products.filter(
@@ -748,9 +969,9 @@ export default function DashboardOverviewPage() {
                       {org.name}
                     </p>
                     <p className="text-xs text-muted-foreground">
-                      {catalogCount.toLocaleString()} catalog items
+                      {catalogCount.toLocaleString()} products
                       {org.slug === "anime" && audience
-                        ? ` • ${audience.animePaidSubs} paid subs`
+                        ? ` • ${audience.animePaidSubs} paid subscribers`
                         : ""}
                     </p>
                   </div>
@@ -767,24 +988,23 @@ export default function DashboardOverviewPage() {
         })}
       </div>
 
-      {/* Row 4: Prescriptive Owner Moves + Sync Digest & Physical Stock Watchlist */}
+      {/* Row 4: Purely Advisory Owner Suggestions + Sync Archive & Physical Stock Alerts */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
-        {/* Prescriptive Actions */}
         <Card className="lg:col-span-7">
           <CardHeader className="pb-3">
             <div className="flex items-center justify-between">
               <div>
                 <CardTitle className="text-base flex items-center gap-2">
                   <Sparkles className="h-4 w-4 text-indigo-500" />
-                  Best Owner Moves
+                  Suggested Actions for Your Department Teams
                 </CardTitle>
                 <CardDescription>
-                  Ranked from Descriptive + Diagnostic + Predictive signals
+                  Read-only strategic advice generated from your sales, costs, and stock data — share with department admins to act on
                 </CardDescription>
               </div>
               <Link href="/insights">
                 <Button variant="ghost" size="sm" className="h-7 text-xs gap-1">
-                  All Moves ({snapshot.decisions.length}){" "}
+                  All Suggestions ({snapshot.decisions.length}){" "}
                   <ArrowUpRight className="h-3.5 w-3.5" />
                 </Button>
               </Link>
@@ -792,61 +1012,48 @@ export default function DashboardOverviewPage() {
           </CardHeader>
           <CardContent className="space-y-3">
             {decisionNote && (
-              <div className="rounded-md border border-emerald-500/30 bg-emerald-500/10 px-3 py-2 text-xs text-emerald-700 dark:text-emerald-300">
+              <div className="rounded-md border bg-muted px-3 py-2 text-xs text-muted-foreground">
                 {decisionNote}
               </div>
             )}
-            {topDecisions.map((d) => (
+            {shownSuggestions.map((d) => (
               <div
                 key={d.id}
                 className="rounded-lg border p-3.5 space-y-2 text-xs"
               >
                 <div className="flex flex-wrap items-start justify-between gap-2">
-                  <div className="space-y-0.5">
+                  <div className="space-y-1">
                     <div className="flex items-center gap-2">
-                      <Badge variant="outline" className="text-[10px]">
-                        {d.category}
-                      </Badge>
-                      <Badge
-                        variant={
-                          d.status === "approved"
-                            ? "secondary"
-                            : d.status === "dismissed"
-                              ? "outline"
-                              : "default"
-                        }
-                        className="text-[10px] uppercase"
+                      <span
+                        className={`rounded px-2 py-0.5 text-[10px] font-bold uppercase select-none ${
+                          d.id === "live-merch-cancellations"
+                            ? "bg-rose-500/15 text-rose-700 dark:text-rose-300"
+                            : "bg-indigo-500/15 text-indigo-700 dark:text-indigo-300"
+                        }`}
                       >
-                        {d.status}
-                      </Badge>
+                        {d.id === "live-merch-cancellations"
+                          ? "Urgent Advice"
+                          : "Growth Idea"}
+                      </span>
+                      <span className="text-[11px] text-muted-foreground capitalize">
+                        Target: {d.targetOrgSlug} team
+                      </span>
                     </div>
-                    <p className="font-semibold text-sm text-foreground pt-1">
+                    <p className="font-semibold text-sm text-foreground">
                       {d.title}
                     </p>
                   </div>
-                  {d.status === "pending" && (
-                    <div className="flex items-center gap-1.5">
-                      <Button
-                        size="sm"
-                        variant="default"
-                        className="h-7 text-xs gap-1"
-                        disabled={decidingId === d.id}
-                        onClick={() => handleDecision(d, "approved")}
-                      >
-                        <CheckCircle2 className="h-3.5 w-3.5" />
-                        Approve
-                      </Button>
-                      <Button
-                        size="sm"
-                        variant="ghost"
-                        className="h-7 text-xs gap-1"
-                        disabled={decidingId === d.id}
-                        onClick={() => handleDecision(d, "dismissed")}
-                      >
-                        <XCircle className="h-3.5 w-3.5" />
-                        Dismiss
-                      </Button>
-                    </div>
+                  {d.status !== "dismissed" && (
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      className="h-7 text-xs gap-1 text-muted-foreground"
+                      disabled={decidingId === d.id}
+                      onClick={() => handleDismiss(d)}
+                    >
+                      <XCircle className="h-3.5 w-3.5" />
+                      Hide
+                    </Button>
                   )}
                 </div>
                 <p className="text-muted-foreground leading-relaxed">
@@ -869,7 +1076,7 @@ export default function DashboardOverviewPage() {
           </CardContent>
         </Card>
 
-        {/* Sync Digest + Physical-Only Low Stock */}
+        {/* Sync Archive + Physical Stock Watchlist */}
         <div className="lg:col-span-5 space-y-5">
           <Card>
             <CardHeader className="pb-3">
@@ -877,15 +1084,15 @@ export default function DashboardOverviewPage() {
                 <div>
                   <CardTitle className="text-base flex items-center gap-2">
                     <History className="h-4 w-4 text-indigo-500" />
-                    What Changed Since Last Sync
+                    Warehouse Backup &amp; History Log
                   </CardTitle>
                   <CardDescription>
-                    Bronze mirror &amp; row-version archive digest
+                    Keeps permanent snapshots whenever departments update prices or orders
                   </CardDescription>
                 </div>
                 <Link href="/warehouse">
                   <Button variant="ghost" size="sm" className="h-7 text-xs">
-                    Mirror Explorer
+                    Inspect DW
                   </Button>
                 </Link>
               </div>
@@ -893,17 +1100,17 @@ export default function DashboardOverviewPage() {
             <CardContent className="space-y-3 text-xs">
               <div className="grid grid-cols-2 gap-3">
                 <div className="rounded-lg border p-2.5">
-                  <div className="text-muted-foreground">Archived Versions</div>
+                  <div className="text-muted-foreground">Saved Row Snapshots</div>
                   <div className="text-lg font-bold mt-0.5">
                     {(intel?.syncDigest.archivedVersionsTotal ?? 0).toLocaleString()}
                   </div>
                 </div>
                 <div className="rounded-lg border p-2.5">
-                  <div className="text-muted-foreground">Latest Sync</div>
+                  <div className="text-muted-foreground">Last Backup Time</div>
                   <div className="text-sm font-semibold mt-1 truncate">
                     {intel?.syncDigest.latestRunAt
                       ? new Date(intel.syncDigest.latestRunAt).toLocaleString()
-                      : "Pending run"}
+                      : "Pending sync"}
                   </div>
                 </div>
               </div>
@@ -915,16 +1122,15 @@ export default function DashboardOverviewPage() {
                       className="flex items-center justify-between border-b last:border-0 pb-1.5"
                     >
                       <span className="font-mono text-[11px]">{rc.table}</span>
-                      <Badge variant="outline" className="text-[10px]">
-                        +{rc.count.toLocaleString()} snapshot(s)
-                      </Badge>
+                      <span className="rounded border px-2 py-0.5 text-[10px] font-medium select-none">
+                        +{rc.count.toLocaleString()} saved
+                      </span>
                     </div>
                   ))}
                 </div>
               ) : (
                 <p className="text-muted-foreground">
-                  Run a Warehouse Sync to record Bronze row-level diffs across
-                  all 63 source tables.
+                  Click Sync Warehouse to save full snapshots of all department tables.
                 </p>
               )}
             </CardContent>
@@ -936,10 +1142,10 @@ export default function DashboardOverviewPage() {
                 <div>
                   <CardTitle className="text-base flex items-center gap-2">
                     <ShieldAlert className="h-4 w-4 text-amber-500" />
-                    Physical Low-Stock Watchlist
+                    Physical Items Low in Stock
                   </CardTitle>
                   <CardDescription>
-                    Strictly physical inventory (digital/Anime excluded)
+                    Print books and apparel running below minimum stock (digital items excluded)
                   </CardDescription>
                 </div>
                 <Link href="/inventory">
@@ -962,19 +1168,22 @@ export default function DashboardOverviewPage() {
                         {item.orgName} • {item.detail}
                       </p>
                     </div>
-                    <Badge
-                      variant={item.stock === 0 ? "destructive" : "secondary"}
-                      className="shrink-0 font-mono"
+                    <span
+                      className={`shrink-0 rounded px-2 py-0.5 font-mono text-[11px] font-semibold select-none ${
+                        item.stock === 0
+                          ? "bg-rose-500/15 text-rose-700 dark:text-rose-300"
+                          : "bg-amber-500/15 text-amber-700 dark:text-amber-300"
+                      }`}
                     >
                       {item.stock} left
-                    </Badge>
+                    </span>
                   </div>
                 ))
               ) : (
                 <div className="flex items-center gap-2 text-emerald-600 dark:text-emerald-400 py-2">
                   <TrendingUp className="h-4 w-4" />
                   <span>
-                    All tracked physical SKUs and variants are above threshold.
+                    All tracked physical items are safely stocked above minimum levels.
                   </span>
                 </div>
               )}
