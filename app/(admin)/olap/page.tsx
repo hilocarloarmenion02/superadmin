@@ -131,12 +131,12 @@ export default function OlapExplorerPage() {
         if (p.category) catSet.add(p.category);
       }
       for (const t of snapshot.transactions) {
-        if (t.orgSlug === "anime") continue;
         const ym = t.txDate.slice(0, 7);
         if (/^\d{4}-\d{2}$/.test(ym)) {
           yearSet.add(ym.slice(0, 4));
           monthSet.add(ym);
         }
+        if (t.orgSlug === "anime") continue;
         if (orgFilter !== "all" && t.orgSlug !== orgFilter) continue;
         if (t.titleName) seriesSet.add(t.titleName);
       }
@@ -207,7 +207,7 @@ export default function OlapExplorerPage() {
       timeframe,
       search: searchFilter,
       includeCancelled,
-      excludeAnime: true,
+      excludeAnime: false,
       sortBy,
     }),
     [
@@ -225,8 +225,8 @@ export default function OlapExplorerPage() {
   );
 
   const guardedQuery = useMemo(
-    () => validateAndNormalizeOlapQuery(rowDim, colDim, activeFilters),
-    [rowDim, colDim, activeFilters],
+    () => validateAndNormalizeOlapQuery(rowDim, colDim, activeFilters, measure),
+    [rowDim, colDim, activeFilters, measure],
   );
 
   const storePivot = useMemo(
@@ -234,9 +234,9 @@ export default function OlapExplorerPage() {
       computeOlapPivot(
         snapshot.transactions,
         snapshot.products,
-        rowDim,
+        guardedQuery.rowDim,
         guardedQuery.colDim,
-        measure,
+        guardedQuery.measure,
         guardedQuery.filters,
         snapshot.customers,
       ),
@@ -244,9 +244,7 @@ export default function OlapExplorerPage() {
       snapshot.transactions,
       snapshot.products,
       snapshot.customers,
-      rowDim,
       guardedQuery,
-      measure,
     ],
   );
 
@@ -356,7 +354,12 @@ export default function OlapExplorerPage() {
       guardedQuery.filters,
     );
     return scoped.filter((tx) => {
-      const rVal = getOlapDimValue(tx, productByName, rowDim, customerLookup);
+      const rVal = getOlapDimValue(
+        tx,
+        productByName,
+        guardedQuery.rowDim,
+        customerLookup,
+      );
       if (rVal !== drillCell.rowVal) return false;
       if (drillCell.colVal !== null && guardedQuery.colDim !== "none") {
         const cVal = getOlapDimValue(
@@ -376,7 +379,6 @@ export default function OlapExplorerPage() {
     snapshot.products,
     customerLookup,
     guardedQuery,
-    rowDim,
   ]);
 
   const drillCustomers = useMemo(() => {
@@ -474,10 +476,10 @@ export default function OlapExplorerPage() {
   const formatCell = (val: number) => {
     if (mode === "store_sales") {
       if (
-        measure === "revenue_usd" ||
-        measure === "cost_usd" ||
-        measure === "gross_profit_usd" ||
-        measure === "avg_order_usd"
+        guardedQuery.measure === "revenue_usd" ||
+        guardedQuery.measure === "cost_usd" ||
+        guardedQuery.measure === "gross_profit_usd" ||
+        guardedQuery.measure === "avg_order_usd"
       ) {
         return money(val);
       }
@@ -507,7 +509,7 @@ export default function OlapExplorerPage() {
   const exportPivotCsv = () => {
     const header = [
       mode === "store_sales"
-        ? rowDim
+        ? guardedQuery.rowDim
         : mode === "customers"
           ? custRowDim
           : mode === "anime_subs"
@@ -566,7 +568,7 @@ export default function OlapExplorerPage() {
             className="gap-1.5"
           >
             <Layers className="h-3.5 w-3.5" />
-            Store Sales Cube (Manga &amp; Merch)
+            Company Revenue &amp; Sales Cube (All 3 Units)
           </Button>
           <Button
             size="sm"
@@ -669,21 +671,21 @@ export default function OlapExplorerPage() {
                 </span>
                 Showing{" "}
                 <strong className="text-foreground">
-                  {measure === "revenue_usd"
+                  {guardedQuery.measure === "revenue_usd"
                     ? "Total Spending / Revenue"
-                    : measure === "cost_usd"
+                    : guardedQuery.measure === "cost_usd"
                       ? "Item Cost (COGS)"
-                      : measure === "gross_profit_usd"
+                      : guardedQuery.measure === "gross_profit_usd"
                         ? "Gross Profit (Sales − COGS)"
-                        : measure === "units_sold"
+                        : guardedQuery.measure === "units_sold"
                           ? "Units Sold"
-                          : measure === "tx_count"
-                            ? "Order Item Count"
-                            : "Average Item Revenue"}
+                          : guardedQuery.measure === "tx_count"
+                            ? "Order / Payment Count"
+                            : "Average Transaction Revenue"}
                 </strong>{" "}
                 grouped by{" "}
                 <strong className="text-foreground">
-                  {rowDim.replace(/_/g, " ")}
+                  {guardedQuery.rowDim.replace(/_/g, " ")}
                 </strong>
                 {guardedQuery.colDim !== "none" ? (
                   <>
@@ -698,7 +700,9 @@ export default function OlapExplorerPage() {
                 )}
                 {guardedQuery.filters.orgSlug !== "all"
                   ? ` inside ${guardedQuery.filters.orgSlug}`
-                  : " across Manga & Merchandise"}
+                  : guardedQuery.filters.excludeAnime
+                    ? " across Manga & Merchandise (Anime excluded for retail metric)"
+                    : " across all 3 units (Manga, Anime & Merch)"}
                 {guardedQuery.filters.month !== "all"
                   ? ` during ${guardedQuery.filters.month}`
                   : guardedQuery.filters.year !== "all"
@@ -737,26 +741,32 @@ export default function OlapExplorerPage() {
                     ["category", "Category"],
                     ["series", "Series"],
                     ["product", "Product"],
-                  ] as const).map(([lvl, label]) => (
-                    <button
-                      key={lvl}
-                      type="button"
-                      onClick={() => {
-                        setRowDim(lvl);
-                        if ((lvl as string) === (colDim as string)) {
-                          setColDim("none");
-                        }
-                        setDrillCell(null);
-                      }}
-                      className={`rounded px-2 py-0.5 cursor-pointer ${
-                        rowDim === lvl
-                          ? "bg-primary text-primary-foreground font-semibold"
-                          : "border bg-background hover:bg-muted"
-                      }`}
-                    >
-                      {label}
-                    </button>
-                  ))}
+                  ] as const).map(([lvl, label]) => {
+                    const animeDisabled =
+                      orgFilter === "anime" &&
+                      (lvl === "category" || lvl === "series");
+                    return (
+                      <button
+                        key={lvl}
+                        type="button"
+                        disabled={animeDisabled}
+                        onClick={() => {
+                          setRowDim(lvl);
+                          if ((lvl as string) === (colDim as string)) {
+                            setColDim("none");
+                          }
+                          setDrillCell(null);
+                        }}
+                        className={`rounded px-2 py-0.5 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
+                          guardedQuery.rowDim === lvl
+                            ? "bg-primary text-primary-foreground font-semibold"
+                            : "border bg-background hover:bg-muted"
+                        }`}
+                      >
+                        {label}
+                      </button>
+                    );
+                  })}
                 </div>
                 <div className="flex items-center gap-1">
                   <span className="text-muted-foreground">Joined Cohort:</span>
@@ -788,7 +798,7 @@ export default function OlapExplorerPage() {
                     Group Rows By (Pivot Y)
                   </label>
                   <select
-                    value={rowDim}
+                    value={guardedQuery.rowDim}
                     onChange={(e) => {
                       const nextRow = e.target.value as OlapRowDim;
                       setRowDim(nextRow);
@@ -808,14 +818,18 @@ export default function OlapExplorerPage() {
                     <option value="signup_year">Customer Signup Year</option>
                     <option value="signup_month">Customer Signup Month</option>
                     <option value="rfm_segment">Customer Loyalty (RFM)</option>
-                    <option value="product">Product / Item</option>
-                    <option value="series">Series / Title</option>
-                    <option value="category">Product Category</option>
+                    <option value="product">Product / Plan</option>
+                    <option value="series" disabled={orgFilter === "anime"}>
+                      Series / Title {orgFilter === "anime" ? "(Manga & Merch only)" : ""}
+                    </option>
+                    <option value="category" disabled={orgFilter === "anime"}>
+                      Product Category {orgFilter === "anime" ? "(Manga & Merch only)" : ""}
+                    </option>
                     <option value="payment_method">Payment Method</option>
-                    <option value="tx_status">Order Status</option>
-                    <option value="year">Order Year</option>
-                    <option value="quarter">Order Quarter</option>
-                    <option value="month">Order Month</option>
+                    <option value="tx_status">Order / Payment Status</option>
+                    <option value="year">Transaction Year</option>
+                    <option value="quarter">Transaction Quarter</option>
+                    <option value="month">Transaction Month</option>
                   </select>
                 </div>
 
@@ -834,52 +848,67 @@ export default function OlapExplorerPage() {
                     <option
                       value="quarter"
                       disabled={
-                        rowDim === "quarter" ||
-                        rowDim === "year" ||
-                        rowDim === "month" ||
+                        guardedQuery.rowDim === "quarter" ||
+                        guardedQuery.rowDim === "year" ||
+                        guardedQuery.rowDim === "month" ||
                         monthFilter !== "all"
                       }
                     >
-                      Order Quarter
+                      Transaction Quarter
                     </option>
                     <option
                       value="month"
                       disabled={
-                        rowDim === "month" ||
-                        rowDim === "year" ||
-                        rowDim === "quarter" ||
+                        guardedQuery.rowDim === "month" ||
+                        guardedQuery.rowDim === "year" ||
+                        guardedQuery.rowDim === "quarter" ||
                         monthFilter !== "all"
                       }
                     >
-                      Order Month
+                      Transaction Month
                     </option>
                     <option
                       value="year"
                       disabled={
-                        rowDim === "year" ||
-                        rowDim === "quarter" ||
-                        rowDim === "month" ||
+                        guardedQuery.rowDim === "year" ||
+                        guardedQuery.rowDim === "quarter" ||
+                        guardedQuery.rowDim === "month" ||
                         monthFilter !== "all"
                       }
                     >
-                      Order Year
+                      Transaction Year
                     </option>
                     <option
                       value="organization"
-                      disabled={rowDim === "organization" || orgFilter !== "all"}
+                      disabled={
+                        guardedQuery.rowDim === "organization" ||
+                        orgFilter !== "all"
+                      }
                     >
                       Business Unit
                     </option>
-                    <option value="series" disabled={rowDim === "series"}>
+                    <option
+                      value="series"
+                      disabled={
+                        guardedQuery.rowDim === "series" || orgFilter === "anime"
+                      }
+                    >
                       Series / Title
                     </option>
-                    <option value="category" disabled={rowDim === "category"}>
+                    <option
+                      value="category"
+                      disabled={
+                        guardedQuery.rowDim === "category" ||
+                        orgFilter === "anime"
+                      }
+                    >
                       Product Category
                     </option>
                     <option
                       value="signup_year"
                       disabled={
-                        rowDim === "signup_year" || rowDim === "signup_month"
+                        guardedQuery.rowDim === "signup_year" ||
+                        guardedQuery.rowDim === "signup_month"
                       }
                     >
                       Customer Signup Year
@@ -887,12 +916,16 @@ export default function OlapExplorerPage() {
                     <option
                       value="signup_month"
                       disabled={
-                        rowDim === "signup_month" || rowDim === "signup_year"
+                        guardedQuery.rowDim === "signup_month" ||
+                        guardedQuery.rowDim === "signup_year"
                       }
                     >
                       Customer Signup Month
                     </option>
-                    <option value="rfm_segment" disabled={rowDim === "rfm_segment"}>
+                    <option
+                      value="rfm_segment"
+                      disabled={guardedQuery.rowDim === "rfm_segment"}
+                    >
                       Customer Loyalty (RFM)
                     </option>
                     <option value="none">Summary Only (No Split)</option>
@@ -904,18 +937,25 @@ export default function OlapExplorerPage() {
                     Measure
                   </label>
                   <select
-                    value={measure}
+                    value={guardedQuery.measure}
                     onChange={(e) => setMeasure(e.target.value as OlapMeasure)}
                     className="mt-1 w-full rounded-md border bg-background px-3 py-2 text-sm"
                   >
                     <option value="revenue_usd">Total Spending / Revenue</option>
-                    <option value="cost_usd">Item Cost (COGS)</option>
-                    <option value="gross_profit_usd">
-                      Gross Profit (Sales − COGS)
+                    <option value="cost_usd" disabled={orgFilter === "anime"}>
+                      Item Cost (COGS — Manga &amp; Merch only)
                     </option>
-                    <option value="units_sold">Units Sold</option>
-                    <option value="tx_count">Order Item Count</option>
-                    <option value="avg_order_usd">Average Item Revenue</option>
+                    <option
+                      value="gross_profit_usd"
+                      disabled={orgFilter === "anime"}
+                    >
+                      Gross Profit (Sales − COGS — Manga &amp; Merch)
+                    </option>
+                    <option value="units_sold" disabled={orgFilter === "anime"}>
+                      Units Sold (Physical/Print — Manga &amp; Merch)
+                    </option>
+                    <option value="tx_count">Order / Payment Count</option>
+                    <option value="avg_order_usd">Average Transaction Revenue</option>
                   </select>
                 </div>
 
@@ -955,14 +995,12 @@ export default function OlapExplorerPage() {
                     }}
                     className="mt-1 w-full rounded-md border bg-background px-2.5 py-2 text-xs"
                   >
-                    <option value="all">Manga &amp; Merchandise</option>
-                    {snapshot.organizations
-                      .filter((o) => o.slug !== "anime")
-                      .map((o) => (
-                        <option key={o.slug} value={o.slug}>
-                          {o.name}
-                        </option>
-                      ))}
+                    <option value="all">All 3 Business Units</option>
+                    {snapshot.organizations.map((o) => (
+                      <option key={o.slug} value={o.slug}>
+                        {o.name}
+                      </option>
+                    ))}
                   </select>
                 </div>
 
@@ -1046,8 +1084,9 @@ export default function OlapExplorerPage() {
                   </label>
                   <select
                     value={seriesFilter}
+                    disabled={orgFilter === "anime"}
                     onChange={(e) => setSeriesFilter(e.target.value)}
-                    className="mt-1 w-full rounded-md border bg-background px-2.5 py-2 text-xs"
+                    className="mt-1 w-full rounded-md border bg-background px-2.5 py-2 text-xs disabled:opacity-50"
                   >
                     <option value="all">All Series</option>
                     {uniqueSeries.map((s) => (
@@ -1064,8 +1103,9 @@ export default function OlapExplorerPage() {
                   </label>
                   <select
                     value={categoryFilter}
+                    disabled={orgFilter === "anime"}
                     onChange={(e) => setCategoryFilter(e.target.value)}
-                    className="mt-1 w-full rounded-md border bg-background px-2.5 py-2 text-xs"
+                    className="mt-1 w-full rounded-md border bg-background px-2.5 py-2 text-xs disabled:opacity-50"
                   >
                     <option value="all">All Categories</option>
                     {uniqueCategories.map((c) => (
@@ -1114,7 +1154,7 @@ export default function OlapExplorerPage() {
                     checked={includeCancelled}
                     onChange={(e) => setIncludeCancelled(e.target.checked)}
                   />
-                  <span>Include cancelled / failed orders</span>
+                  <span>Include cancelled, pending Anime &amp; failed orders</span>
                 </label>
               </div>
             </>
@@ -1635,7 +1675,7 @@ export default function OlapExplorerPage() {
                     <tr className="border-b text-left text-muted-foreground">
                       <th className="py-2.5 pr-4 capitalize">
                         {mode === "store_sales"
-                          ? rowDim.replace(/_/g, " ")
+                          ? guardedQuery.rowDim.replace(/_/g, " ")
                           : mode === "customers"
                             ? custRowDim.replace(/_/g, " ")
                             : mode === "anime_subs"

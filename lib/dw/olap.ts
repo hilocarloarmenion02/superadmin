@@ -242,8 +242,11 @@ export function getOlapDimValue(
     case "organization":
       return tx.orgName;
     case "series":
-      return tx.titleName || "Original IP";
+      return tx.orgSlug === "anime"
+        ? "Anime Streaming Plans"
+        : tx.titleName || "Original IP";
     case "category": {
+      if (tx.orgSlug === "anime") return "Streaming Subscriptions";
       const cleanName = tx.productName.replace(/\s*\([^)]+\)\s*$/, "");
       return productByName.get(cleanName)?.category || "General";
     }
@@ -408,7 +411,11 @@ export function filterOlapTransactions(
 
   return timeFiltered.filter((tx) => {
     if (filters.excludeAnime && tx.orgSlug === "anime") return false;
-    if (!filters.includeCancelled && !isRealizedTransaction(tx)) return false;
+    if (!filters.includeCancelled) {
+      if (!isRealizedTransaction(tx)) return false;
+      // Pending Anime GCash payment receipts await verification and are not realized revenue yet
+      if (tx.orgSlug === "anime" && tx.paymentStatus === "pending") return false;
+    }
     if (
       filters.orgSlug &&
       filters.orgSlug !== "all" &&
@@ -434,13 +441,18 @@ export function filterOlapTransactions(
     if (
       filters.series &&
       filters.series !== "all" &&
-      tx.titleName !== filters.series
+      (tx.orgSlug === "anime"
+        ? filters.series !== "Anime Streaming Plans"
+        : tx.titleName !== filters.series)
     ) {
       return false;
     }
     if (filters.category && filters.category !== "all") {
       const cleanName = tx.productName.replace(/\s*\([^)]+\)\s*$/, "");
-      const cat = productByName.get(cleanName)?.category || "General";
+      const cat =
+        tx.orgSlug === "anime"
+          ? "Streaming Subscriptions"
+          : productByName.get(cleanName)?.category || "General";
       if (cat !== filters.category) return false;
     }
     if (qSearch) {
@@ -457,22 +469,74 @@ export function filterOlapTransactions(
 }
 
 export interface NormalizedOlapQuery {
+  rowDim: OlapRowDim;
   colDim: OlapColDim;
+  measure: OlapMeasure;
   filters: OlapFilter;
   warnings: string[];
 }
+
+const RETAIL_ONLY_MEASURES = new Set<OlapMeasure>([
+  "units_sold",
+  "cost_usd",
+  "gross_profit_usd",
+]);
 
 export function validateAndNormalizeOlapQuery(
   rowDim: OlapRowDim,
   colDim: OlapColDim,
   filters: OlapFilter,
+  measure: OlapMeasure = "revenue_usd",
 ): NormalizedOlapQuery {
   const warnings: string[] = [];
-  let nextColDim = colDim;
+  let nextRowDim: OlapRowDim = rowDim;
+  let nextColDim: OlapColDim = colDim;
+  let nextMeasure: OlapMeasure = measure;
   const nextFilters: OlapFilter = { ...filters };
 
+  // 0. Guard incompatible retail-only measures vs Anime streaming subscriptions
+  if (RETAIL_ONLY_MEASURES.has(nextMeasure)) {
+    if (nextFilters.orgSlug === "anime") {
+      nextMeasure = "revenue_usd";
+      warnings.push(
+        "Anime Streaming has no physical units sold or retail COGS — switched Measure to Total Spending / Revenue.",
+      );
+    } else if (!nextFilters.excludeAnime) {
+      nextFilters.excludeAnime = true;
+      warnings.push(
+        "Excluded Anime Streaming automatically because Units Sold, Item Cost (COGS), and Gross Profit apply only to Manga & Merchandise.",
+      );
+    }
+  }
+
+  // 0b. Guard retail-only catalog dimensions when sliced explicitly to Anime
+  if (nextFilters.orgSlug === "anime") {
+    if (nextRowDim === "series" || nextRowDim === "category") {
+      nextRowDim = "product";
+      warnings.push(
+        "Anime tracks Subscription Plans rather than retail IP series or product categories — switched Rows to Product / Plan.",
+      );
+    }
+    if (nextColDim === "series" || nextColDim === "category") {
+      nextColDim = "none";
+      warnings.push(
+        "Collapsed Series/Category columns because Anime uses Subscription Plans rather than retail IP categories.",
+      );
+    }
+    if (
+      (nextFilters.series && nextFilters.series !== "all") ||
+      (nextFilters.category && nextFilters.category !== "all")
+    ) {
+      nextFilters.series = "all";
+      nextFilters.category = "all";
+      warnings.push(
+        "Cleared retail Series/Category filters because Business Unit is set to Anime.",
+      );
+    }
+  }
+
   // 1. Prevent degenerate Row x Col identity tables
-  if (nextColDim !== "none" && (rowDim as string) === (nextColDim as string)) {
+  if (nextColDim !== "none" && (nextRowDim as string) === (nextColDim as string)) {
     nextColDim = "none";
     warnings.push(
       "Rows and Columns cannot use the same field — switched Compare Across to Summary Only.",
@@ -495,7 +559,7 @@ export function validateAndNormalizeOlapQuery(
   const timeDims = new Set(["year", "quarter", "month"]);
   if (
     nextColDim !== "none" &&
-    timeDims.has(rowDim) &&
+    timeDims.has(nextRowDim) &&
     timeDims.has(nextColDim)
   ) {
     nextColDim = "none";
@@ -508,7 +572,7 @@ export function validateAndNormalizeOlapQuery(
   const signupTimeDims = new Set(["signup_year", "signup_month"]);
   if (
     nextColDim !== "none" &&
-    signupTimeDims.has(rowDim) &&
+    signupTimeDims.has(nextRowDim) &&
     signupTimeDims.has(nextColDim)
   ) {
     nextColDim = "none";
@@ -564,15 +628,17 @@ export function validateAndNormalizeOlapQuery(
   }
 
   // 3. Auto-include cancelled/failed orders when grouping explicitly by Order Status
-  if (rowDim === "tx_status" && !nextFilters.includeCancelled) {
+  if (nextRowDim === "tx_status" && !nextFilters.includeCancelled) {
     nextFilters.includeCancelled = true;
     warnings.push(
-      "Included cancelled and failed orders automatically so Order Status counts remain complete.",
+      "Included cancelled, pending, and failed orders/payments automatically so Order Status counts remain complete.",
     );
   }
 
   return {
+    rowDim: nextRowDim,
     colDim: nextColDim,
+    measure: nextMeasure,
     filters: nextFilters,
     warnings,
   };
@@ -593,7 +659,12 @@ export function computeOlapPivot(
   }
   const customerById = buildCustomerLookup(customers);
 
-  const guarded = validateAndNormalizeOlapQuery(rowDim, colDim, filters);
+  const guarded = validateAndNormalizeOlapQuery(
+    rowDim,
+    colDim,
+    filters,
+    measure,
+  );
   const filtered = filterOlapTransactions(
     transactions,
     products,
@@ -602,18 +673,18 @@ export function computeOlapPivot(
 
   return buildPivotResult(
     filtered,
-    (tx) => getOlapDimValue(tx, productByName, rowDim, customerById),
+    (tx) => getOlapDimValue(tx, productByName, guarded.rowDim, customerById),
     (tx) => getOlapDimValue(tx, productByName, guarded.colDim, customerById),
     (tx) => {
       const totalCost = (tx.unitCostUsd ?? 0) * tx.quantity;
       const primary =
-        measure === "units_sold"
+        guarded.measure === "units_sold"
           ? tx.quantity
-          : measure === "tx_count"
+          : guarded.measure === "tx_count"
             ? 1
-            : measure === "cost_usd"
+            : guarded.measure === "cost_usd"
               ? totalCost
-              : measure === "gross_profit_usd"
+              : guarded.measure === "gross_profit_usd"
                 ? tx.totalAmountUsd - totalCost
                 : tx.totalAmountUsd;
       return {
@@ -622,7 +693,7 @@ export function computeOlapPivot(
         count: 1,
       };
     },
-    measure === "avg_order_usd",
+    guarded.measure === "avg_order_usd",
     guarded.filters.sortBy ?? "value_desc",
   );
 }
