@@ -170,7 +170,7 @@ export function AdminShell({
       });
     }
 
-    // 3. Pending prescriptive owner decisions
+    // 3. Unread executive strategic suggestions (read-only advisory)
     const pendingDecisions = snapshot.decisions.filter(
       (d) => d.status === "pending",
     );
@@ -178,10 +178,10 @@ export function AdminShell({
       alerts.push({
         id: "owner-decisions",
         severity: "warn",
-        title: `${pendingDecisions.length} owner decision${pendingDecisions.length === 1 ? "" : "s"} awaiting approval`,
+        title: `${pendingDecisions.length} suggested team action${pendingDecisions.length === 1 ? "" : "s"} to review`,
         detail: pendingDecisions[0].title,
         href: "/insights",
-        cta: "Review Owner Moves →",
+        cta: "Open Advisory Briefs →",
       });
     }
 
@@ -368,15 +368,16 @@ export function AdminShell({
                   {snapshot.settings.companyName}
                 </Badge>
                 <span>•</span>
-                <span className="truncate">
-                  Live Catalog:{" "}
+                <span
+                  className="truncate"
+                  title="Active products across Merchandise, Manga & Light Novel, and Anime"
+                >
+                  Total Catalog:{" "}
                   <strong className="text-emerald-600 dark:text-emerald-400">
-                    {
-                      snapshot.products.filter(
-                        (p) => p.source === "live_supabase",
-                      ).length
-                    }{" "}
-                    items
+                    {snapshot.products
+                      .filter((p) => p.source === "live_supabase")
+                      .length.toLocaleString()}{" "}
+                    active items
                   </strong>
                 </span>
               </div>
@@ -392,11 +393,12 @@ export function AdminShell({
               {snapshot.intelligence.dwAvailable && (
                 <div
                   className="hidden md:flex items-center rounded-md border p-0.5 text-xs"
-                  title="Switch between saved Warehouse Snapshot (fast + full history) and Live Connectors"
+                  title="DW Archive = Permanent 4-year warehouse history | Live Sync = Direct pull from Merch, Manga & Anime DBs"
                 >
                   <button
                     disabled={modeSwitching}
                     onClick={() => handleToggleDataMode("warehouse")}
+                    title="View saved 4-year historical Data Warehouse snapshot"
                     className={`px-2 py-1 rounded ${
                       snapshot.intelligence.dataMode === "warehouse"
                         ? "bg-indigo-600 text-white font-medium"
@@ -408,6 +410,7 @@ export function AdminShell({
                   <button
                     disabled={modeSwitching}
                     onClick={() => handleToggleDataMode("live")}
+                    title="Query live Merch, Manga, and Anime databases directly"
                     className={`px-2 py-1 rounded ${
                       snapshot.intelligence.dataMode === "live"
                         ? "bg-emerald-600 text-white font-medium"
@@ -464,7 +467,12 @@ export function AdminShell({
                   variant="ghost"
                   onClick={() => setNotifOpen((v) => !v)}
                   className="relative px-2"
-                  aria-label="Notifications"
+                  aria-label="Executive Alerts"
+                  title={
+                    notifCount > 0
+                      ? `${notifCount} executive alert(s) requiring attention`
+                      : "Executive Alerts (0 pending)"
+                  }
                 >
                   <Bell className="h-4 w-4" />
                   {notifCount > 0 && (

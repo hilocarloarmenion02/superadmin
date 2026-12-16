@@ -182,7 +182,7 @@ export default function InventoryPage() {
             <CardDescription>Total Tracked Units</CardDescription>
           </CardHeader>
           <CardContent className="text-2xl font-bold">
-            {totalUnits.toLocaleString()}
+            {totalUnits.toLocaleString()} units
           </CardContent>
         </Card>
         <Card>
@@ -190,7 +190,7 @@ export default function InventoryPage() {
             <CardDescription>Reserved in Active Checkouts</CardDescription>
           </CardHeader>
           <CardContent className="text-2xl font-bold">
-            {totalReserved.toLocaleString()}
+            {totalReserved.toLocaleString()} reserved
           </CardContent>
         </Card>
         <Card>
@@ -198,7 +198,7 @@ export default function InventoryPage() {
             <CardDescription>Low-Stock / Stockout Alerts</CardDescription>
           </CardHeader>
           <CardContent className="text-2xl font-bold text-amber-600 dark:text-amber-400">
-            {lowCount.toLocaleString()}
+            {lowCount.toLocaleString()} alerts
           </CardContent>
         </Card>
       </div>

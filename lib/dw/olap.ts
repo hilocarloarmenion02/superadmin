@@ -1,6 +1,7 @@
 import {
   EngagementFactRecord,
   SubscriptionFactRecord,
+  UnifiedCustomer,
   UnifiedProduct,
   UnifiedTransaction,
 } from "@/lib/types";
@@ -17,7 +18,10 @@ export type OlapRowDim =
   | "quarter"
   | "month"
   | "payment_method"
-  | "tx_status";
+  | "tx_status"
+  | "signup_year"
+  | "signup_month"
+  | "rfm_segment";
 
 export type OlapColDim =
   | "none"
@@ -26,16 +30,65 @@ export type OlapColDim =
   | "quarter"
   | "month"
   | "series"
-  | "category";
+  | "category"
+  | "signup_year"
+  | "signup_month"
+  | "rfm_segment";
 
 export type OlapMeasure =
   | "revenue_usd"
+  | "cost_usd"
+  | "gross_profit_usd"
   | "units_sold"
   | "tx_count"
   | "avg_order_usd";
 
-export type SubOlapRowDim = "plan" | "payment_status" | "payment_method" | "month";
+export type SubOlapRowDim =
+  | "plan"
+  | "payment_status"
+  | "payment_method"
+  | "month"
+  | "signup_month";
+export type SubOlapColDim =
+  | "none"
+  | "payment_status"
+  | "payment_method"
+  | "plan"
+  | "month";
 export type SubOlapMeasure = "active_subs" | "total_subs" | "mrr_usd" | "payment_amount_usd" | "request_count";
+
+export type CustOlapRowDim =
+  | "signup_month"
+  | "signup_quarter"
+  | "signup_year"
+  | "organization"
+  | "rfm_segment"
+  | "account_type"
+  | "order_activity";
+
+export type CustOlapColDim =
+  | "none"
+  | "organization"
+  | "rfm_segment"
+  | "order_activity"
+  | "signup_year"
+  | "account_type";
+
+export type CustOlapMeasure =
+  | "customer_count"
+  | "total_spent_usd"
+  | "total_orders"
+  | "avg_spent_usd";
+
+export interface CustOlapFilter {
+  orgSlug?: string;
+  rfmSegment?: string;
+  signupYear?: string;
+  signupMonth?: string;
+  orderActivity?: "all" | "buyers" | "registered_only";
+  search?: string;
+  sortBy?: "value_desc" | "alpha";
+}
 
 export type EngOlapRowDim = "organization" | "series";
 export type EngOlapMeasure = "episodes_chapters" | "follows_favorites" | "views" | "avg_rating";
@@ -141,10 +194,41 @@ export function computePeriodGrowthPct(
   return Number((((currentRev - prevRev) / prevRev) * 100).toFixed(1));
 }
 
+export function buildCustomerLookup(
+  customers?: UnifiedCustomer[],
+): Map<string, UnifiedCustomer> {
+  const map = new Map<string, UnifiedCustomer>();
+  if (!customers) return map;
+  for (const c of customers) {
+    if (c.id) map.set(c.id, c);
+    const email = (c.email || "").toLowerCase().trim();
+    if (
+      email &&
+      !email.endsWith(".loxada.com") &&
+      !email.endsWith(".invalid")
+    ) {
+      map.set(`email:${email}`, c);
+    }
+  }
+  return map;
+}
+
+export function resolveCustomerForTx(
+  tx: UnifiedTransaction,
+  customerById?: Map<string, UnifiedCustomer>,
+): UnifiedCustomer | undefined {
+  if (!customerById || customerById.size === 0) return undefined;
+  const direct = tx.customerId ? customerById.get(tx.customerId) : undefined;
+  if (direct) return direct;
+  const email = (tx.customerEmail || "").toLowerCase().trim();
+  return email ? customerById.get(`email:${email}`) : undefined;
+}
+
 export function getOlapDimValue(
   tx: UnifiedTransaction,
   productByName: Map<string, UnifiedProduct>,
   dim: OlapRowDim | OlapColDim,
+  customerById?: Map<string, UnifiedCustomer>,
 ): string {
   if (dim === "none") return "All";
   const d = new Date(tx.txDate);
@@ -152,6 +236,7 @@ export function getOlapDimValue(
   const monthNum = d.getUTCMonth() + 1;
   const quarter = `${year} Q${Math.ceil(monthNum / 3)}`;
   const month = `${year}-${String(monthNum).padStart(2, "0")}`;
+  const cust = resolveCustomerForTx(tx, customerById);
 
   switch (dim) {
     case "organization":
@@ -162,10 +247,13 @@ export function getOlapDimValue(
       const cleanName = tx.productName.replace(/\s*\([^)]+\)\s*$/, "");
       return productByName.get(cleanName)?.category || "General";
     }
-    case "customer":
-      return tx.customerEmail && !tx.customerEmail.endsWith(".loxada.com")
-        ? `${tx.customerName} (${tx.customerEmail})`
-        : tx.customerName || tx.customerId || "Guest Customer";
+    case "customer": {
+      const name = cust?.name || tx.customerName || tx.customerId || "Guest Customer";
+      const email = cust?.email || tx.customerEmail;
+      return email && !email.endsWith(".loxada.com") && !email.endsWith(".invalid")
+        ? `${name} (${email})`
+        : name;
+    }
     case "product":
       return tx.productName.replace(/\s*\([^)]+\)\s*$/, "") || tx.productName;
     case "year":
@@ -178,6 +266,16 @@ export function getOlapDimValue(
       return tx.paymentMethod || "Card";
     case "tx_status":
       return tx.txStatus;
+    case "signup_year": {
+      const iso = cust?.createdAt ?? "";
+      return /^\d{4}/.test(iso) ? iso.slice(0, 4) : "Unknown Signup Date";
+    }
+    case "signup_month": {
+      const iso = cust?.createdAt ?? "";
+      return /^\d{4}-\d{2}/.test(iso) ? iso.slice(0, 7) : "Unknown Signup Month";
+    }
+    case "rfm_segment":
+      return cust?.rfmSegment || "Unclassified";
     default:
       return "All";
   }
@@ -358,6 +456,128 @@ export function filterOlapTransactions(
   });
 }
 
+export interface NormalizedOlapQuery {
+  colDim: OlapColDim;
+  filters: OlapFilter;
+  warnings: string[];
+}
+
+export function validateAndNormalizeOlapQuery(
+  rowDim: OlapRowDim,
+  colDim: OlapColDim,
+  filters: OlapFilter,
+): NormalizedOlapQuery {
+  const warnings: string[] = [];
+  let nextColDim = colDim;
+  const nextFilters: OlapFilter = { ...filters };
+
+  // 1. Prevent degenerate Row x Col identity tables
+  if (nextColDim !== "none" && (rowDim as string) === (nextColDim as string)) {
+    nextColDim = "none";
+    warnings.push(
+      "Rows and Columns cannot use the same field — switched Compare Across to Summary Only.",
+    );
+  }
+
+  // 1b. Prevent redundant Business Unit columns when sliced to a single Business Unit
+  if (
+    nextFilters.orgSlug &&
+    nextFilters.orgSlug !== "all" &&
+    nextColDim === "organization"
+  ) {
+    nextColDim = "none";
+    warnings.push(
+      "Collapsed Business Unit columns because the slice is already locked to one Business Unit.",
+    );
+  }
+
+  // 1c. Prevent redundant calendar hierarchy cross-tabs (Year x Quarter, Month x Year, etc.)
+  const timeDims = new Set(["year", "quarter", "month"]);
+  if (
+    nextColDim !== "none" &&
+    timeDims.has(rowDim) &&
+    timeDims.has(nextColDim)
+  ) {
+    nextColDim = "none";
+    warnings.push(
+      "Rows and Columns cannot both be calendar periods (causes a sparse diagonal table) — switched Columns to Summary Only. Try Business Unit or Series instead.",
+    );
+  }
+
+  // 1d. Prevent redundant signup cohort hierarchy cross-tabs (Signup Year x Signup Month)
+  const signupTimeDims = new Set(["signup_year", "signup_month"]);
+  if (
+    nextColDim !== "none" &&
+    signupTimeDims.has(rowDim) &&
+    signupTimeDims.has(nextColDim)
+  ) {
+    nextColDim = "none";
+    warnings.push(
+      "Rows and Columns cannot both be customer signup periods — switched Columns to Summary Only.",
+    );
+  }
+
+  // 2. Prevent redundant calendar nesting (e.g., Quarter x Year or Month x Quarter when Month slice is locked)
+  if (nextFilters.month && nextFilters.month !== "all") {
+    const [mYear, mMonthRaw] = nextFilters.month.split("-");
+    const mNum = Number(mMonthRaw);
+    const mQuarter = Number.isFinite(mNum) ? `Q${Math.ceil(mNum / 3)}` : null;
+
+    if (nextFilters.timeframe && nextFilters.timeframe !== "all") {
+      nextFilters.timeframe = "all";
+      warnings.push(
+        `Exact Month (${nextFilters.month}) overrides Rolling Window — switched window to All Time.`,
+      );
+    }
+    if (nextFilters.year && nextFilters.year !== "all" && nextFilters.year !== mYear) {
+      nextFilters.year = mYear;
+      warnings.push(`Synced Year filter to ${mYear} to match ${nextFilters.month}.`);
+    }
+    if (
+      nextFilters.quarter &&
+      nextFilters.quarter !== "all" &&
+      mQuarter &&
+      nextFilters.quarter !== mQuarter
+    ) {
+      nextFilters.quarter = mQuarter;
+      warnings.push(
+        `Synced Quarter filter to ${mQuarter} to match ${nextFilters.month}.`,
+      );
+    }
+    if (nextColDim === "month" || nextColDim === "quarter" || nextColDim === "year") {
+      nextColDim = "none";
+      warnings.push(
+        `Collapsed single-period columns (${nextFilters.month}) into Summary Only.`,
+      );
+    }
+  } else if (nextFilters.timeframe && nextFilters.timeframe !== "all") {
+    if (
+      (nextFilters.year && nextFilters.year !== "all") ||
+      (nextFilters.quarter && nextFilters.quarter !== "all")
+    ) {
+      nextFilters.year = "all";
+      nextFilters.quarter = "all";
+      warnings.push(
+        "Cleared calendar Year/Quarter filters because a Rolling Window is active.",
+      );
+    }
+  }
+
+  // 3. Auto-include cancelled/failed orders when grouping explicitly by Order Status
+  if (rowDim === "tx_status" && !nextFilters.includeCancelled) {
+    nextFilters.includeCancelled = true;
+    warnings.push(
+      "Included cancelled and failed orders automatically so Order Status counts remain complete.",
+    );
+  }
+
+  return {
+    colDim: nextColDim,
+    filters: nextFilters,
+    warnings,
+  };
+}
+
 export function computeOlapPivot(
   transactions: UnifiedTransaction[],
   products: UnifiedProduct[],
@@ -365,30 +585,244 @@ export function computeOlapPivot(
   colDim: OlapColDim,
   measure: OlapMeasure,
   filters: OlapFilter,
+  customers?: UnifiedCustomer[],
 ): OlapPivotResult {
   const productByName = new Map<string, UnifiedProduct>();
   for (const p of products) {
     productByName.set(p.name, p);
   }
+  const customerById = buildCustomerLookup(customers);
 
-  const filtered = filterOlapTransactions(transactions, products, filters);
+  const guarded = validateAndNormalizeOlapQuery(rowDim, colDim, filters);
+  const filtered = filterOlapTransactions(
+    transactions,
+    products,
+    guarded.filters,
+  );
 
   return buildPivotResult(
     filtered,
-    (tx) => getOlapDimValue(tx, productByName, rowDim),
-    (tx) => getOlapDimValue(tx, productByName, colDim),
-    (tx) => ({
-      primary:
+    (tx) => getOlapDimValue(tx, productByName, rowDim, customerById),
+    (tx) => getOlapDimValue(tx, productByName, guarded.colDim, customerById),
+    (tx) => {
+      const totalCost = (tx.unitCostUsd ?? 0) * tx.quantity;
+      const primary =
         measure === "units_sold"
           ? tx.quantity
           : measure === "tx_count"
             ? 1
-            : tx.totalAmountUsd,
-      secondary: tx.quantity,
+            : measure === "cost_usd"
+              ? totalCost
+              : measure === "gross_profit_usd"
+                ? tx.totalAmountUsd - totalCost
+                : tx.totalAmountUsd;
+      return {
+        primary,
+        secondary: tx.quantity,
+        count: 1,
+      };
+    },
+    measure === "avg_order_usd",
+    guarded.filters.sortBy ?? "value_desc",
+  );
+}
+
+const CUST_ORG_LABELS: Record<string, string> = {
+  manga: "Manga & Light Novel",
+  anime: "Anime",
+  merchandise: "Merchandise (LOXADA ACM)",
+};
+
+export function getCustDimValue(
+  cust: UnifiedCustomer,
+  dim: CustOlapRowDim | CustOlapColDim,
+): string {
+  if (dim === "none") return "All Customers";
+  const iso = cust.createdAt ?? "";
+  const hasDate = /^\d{4}-\d{2}/.test(iso);
+  const year = hasDate ? iso.slice(0, 4) : "Unknown";
+  const monthNum = hasDate ? Number(iso.slice(5, 7)) : 0;
+  const quarter =
+    hasDate && monthNum > 0
+      ? `${year} Q${Math.ceil(monthNum / 3)}`
+      : "Unknown";
+  const month = hasDate ? iso.slice(0, 7) : "Unknown";
+
+  switch (dim) {
+    case "organization":
+      return CUST_ORG_LABELS[cust.primaryOrgSlug] || cust.primaryOrgSlug;
+    case "signup_year":
+      return year;
+    case "signup_quarter":
+      return quarter;
+    case "signup_month":
+      return month;
+    case "rfm_segment":
+      return cust.rfmSegment;
+    case "account_type":
+      return cust.accountType || "customer";
+    case "order_activity":
+      return cust.totalOrders > 0
+        ? "Buyers (>=1 order)"
+        : "Registered Only (0 orders)";
+    default:
+      return "All";
+  }
+}
+
+export function filterOlapCustomers(
+  customers: UnifiedCustomer[],
+  filters: CustOlapFilter,
+): UnifiedCustomer[] {
+  const qSearch = (filters.search || "").toLowerCase().trim();
+  return customers.filter((c) => {
+    if (
+      filters.orgSlug &&
+      filters.orgSlug !== "all" &&
+      c.primaryOrgSlug !== filters.orgSlug
+    ) {
+      return false;
+    }
+    if (
+      filters.rfmSegment &&
+      filters.rfmSegment !== "all" &&
+      c.rfmSegment !== filters.rfmSegment
+    ) {
+      return false;
+    }
+    if (filters.orderActivity === "buyers" && c.totalOrders <= 0) {
+      return false;
+    }
+    if (filters.orderActivity === "registered_only" && c.totalOrders > 0) {
+      return false;
+    }
+    const iso = c.createdAt ?? "";
+    const y = /^\d{4}/.test(iso) ? iso.slice(0, 4) : "Unknown";
+    const ym = /^\d{4}-\d{2}/.test(iso) ? iso.slice(0, 7) : "Unknown";
+    if (filters.signupYear && filters.signupYear !== "all" && y !== filters.signupYear) {
+      return false;
+    }
+    if (filters.signupMonth && filters.signupMonth !== "all" && ym !== filters.signupMonth) {
+      return false;
+    }
+    if (qSearch) {
+      const hit =
+        c.name.toLowerCase().includes(qSearch) ||
+        c.email.toLowerCase().includes(qSearch) ||
+        c.accountType.toLowerCase().includes(qSearch) ||
+        c.rfmSegment.toLowerCase().includes(qSearch);
+      if (!hit) return false;
+    }
+    return true;
+  });
+}
+
+export interface NormalizedCustOlapQuery {
+  colDim: CustOlapColDim;
+  filters: CustOlapFilter;
+  warnings: string[];
+}
+
+export function validateAndNormalizeCustOlapQuery(
+  rowDim: CustOlapRowDim,
+  colDim: CustOlapColDim,
+  filters: CustOlapFilter,
+): NormalizedCustOlapQuery {
+  const warnings: string[] = [];
+  let nextColDim = colDim;
+  const nextFilters: CustOlapFilter = { ...filters };
+
+  if (nextColDim !== "none" && (rowDim as string) === (nextColDim as string)) {
+    nextColDim = "none";
+    warnings.push(
+      "Rows and Columns cannot use the same field — switched Compare Across to Summary Only.",
+    );
+  }
+
+  const signupDims = new Set(["signup_year", "signup_quarter", "signup_month"]);
+  if (
+    nextColDim !== "none" &&
+    signupDims.has(rowDim) &&
+    signupDims.has(nextColDim)
+  ) {
+    nextColDim = "none";
+    warnings.push(
+      "Rows and Columns cannot both be signup periods — switched Columns to Summary Only.",
+    );
+  }
+
+  if (
+    nextFilters.orgSlug &&
+    nextFilters.orgSlug !== "all" &&
+    nextColDim === "organization"
+  ) {
+    nextColDim = "none";
+    warnings.push(
+      "Collapsed Business Unit columns because the slice is already locked to one Business Unit.",
+    );
+  }
+
+  if (
+    nextFilters.rfmSegment &&
+    nextFilters.rfmSegment !== "all" &&
+    nextColDim === "rfm_segment"
+  ) {
+    nextColDim = "none";
+    warnings.push(
+      "Collapsed RFM Segment columns because the slice is already locked to one segment.",
+    );
+  }
+
+  if (
+    nextFilters.orderActivity &&
+    nextFilters.orderActivity !== "all" &&
+    nextColDim === "order_activity"
+  ) {
+    nextColDim = "none";
+    warnings.push(
+      "Collapsed Order Activity columns because the slice is already locked to one group.",
+    );
+  }
+
+  if (
+    nextFilters.signupMonth &&
+    nextFilters.signupMonth !== "all" &&
+    nextColDim === "signup_year"
+  ) {
+    nextColDim = "none";
+    warnings.push(
+      `Collapsed Signup Year columns because exact signup month (${nextFilters.signupMonth}) is selected.`,
+    );
+  }
+
+  return { colDim: nextColDim, filters: nextFilters, warnings };
+}
+
+export function computeCustomerOlapPivot(
+  customers: UnifiedCustomer[],
+  rowDim: CustOlapRowDim,
+  colDim: CustOlapColDim,
+  measure: CustOlapMeasure,
+  filters: CustOlapFilter,
+): OlapPivotResult {
+  const guarded = validateAndNormalizeCustOlapQuery(rowDim, colDim, filters);
+  const filtered = filterOlapCustomers(customers, guarded.filters);
+  return buildPivotResult(
+    filtered,
+    (c) => getCustDimValue(c, rowDim),
+    (c) => getCustDimValue(c, guarded.colDim),
+    (c) => ({
+      primary:
+        measure === "customer_count"
+          ? 1
+          : measure === "total_orders"
+            ? c.totalOrders
+            : c.totalSpentUsd,
+      secondary: c.totalOrders,
       count: 1,
     }),
-    measure === "avg_order_usd",
-    filters.sortBy ?? "value_desc",
+    measure === "avg_spent_usd",
+    guarded.filters.sortBy ?? "alpha",
   );
 }
 
@@ -398,12 +832,20 @@ export function computeSubscriptionOlapPivot(
   mode: "plans" | "payments",
   rowDim: SubOlapRowDim,
   measure: SubOlapMeasure,
+  colDim: SubOlapColDim = "payment_status",
+  customers?: UnifiedCustomer[],
 ): OlapPivotResult {
   if (mode === "plans") {
+    const colLabel =
+      measure === "active_subs"
+        ? "Active Subscribers"
+        : measure === "total_subs"
+          ? "Total Subscribers (All Statuses)"
+          : "Monthly Recurring Revenue";
     return buildPivotResult(
       subscriptionFacts,
       (s) => s.subscriptionType.toUpperCase(),
-      () => "Active Plans",
+      () => colLabel,
       (s) => ({
         primary:
           measure === "active_subs"
@@ -418,17 +860,30 @@ export function computeSubscriptionOlapPivot(
     );
   }
 
+  const customerById = buildCustomerLookup(customers);
   const animeTxs = transactions.filter((t) => t.orgSlug === "anime");
+  const pickSubDim = (tx: UnifiedTransaction, dim: SubOlapRowDim | SubOlapColDim): string => {
+    if (dim === "none") return "All Requests";
+    if (dim === "plan") return (tx.titleName || "Plan").toUpperCase();
+    if (dim === "payment_status") return tx.paymentStatus.toUpperCase();
+    if (dim === "payment_method") return tx.paymentMethod || "GCash";
+    if (dim === "signup_month") {
+      const iso = resolveCustomerForTx(tx, customerById)?.createdAt ?? "";
+      return /^\d{4}-\d{2}/.test(iso) ? iso.slice(0, 7) : "Unknown Signup";
+    }
+    const d = new Date(tx.txDate);
+    return `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, "0")}`;
+  };
+
+  const effectiveColDim: SubOlapColDim =
+    colDim !== "none" && (colDim as string) === (rowDim as string)
+      ? "none"
+      : colDim;
+
   return buildPivotResult(
     animeTxs,
-    (tx) => {
-      if (rowDim === "plan") return (tx.titleName || "Plan").toUpperCase();
-      if (rowDim === "payment_status") return tx.paymentStatus;
-      if (rowDim === "payment_method") return tx.paymentMethod;
-      const d = new Date(tx.txDate);
-      return `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, "0")}`;
-    },
-    (tx) => tx.paymentStatus.toUpperCase(),
+    (tx) => pickSubDim(tx, rowDim),
+    (tx) => pickSubDim(tx, effectiveColDim),
     (tx) => ({
       primary: measure === "request_count" ? 1 : tx.totalAmountUsd,
       secondary: 1,

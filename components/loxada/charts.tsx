@@ -113,7 +113,7 @@ export function ForecastLineChartSvg({
   const width = 640;
   const height = 220;
   const padL = 56;
-  const padR = 24;
+  const padR = 38;
   const padT = 20;
   const padB = 34;
 
@@ -222,7 +222,7 @@ export function ForecastLineChartSvg({
                 <text
                   x={x}
                   y={height - 10}
-                  textAnchor="middle"
+                  textAnchor={i === points.length - 1 ? "end" : "middle"}
                   className="fill-muted-foreground text-[9px]"
                 >
                   {p.period.replace(" (Proj)", "*")}
@@ -234,7 +234,7 @@ export function ForecastLineChartSvg({
                 <text
                   x={x}
                   y={y - 8}
-                  textAnchor="middle"
+                  textAnchor={i === points.length - 1 ? "end" : i === 0 ? "start" : "middle"}
                   className="fill-foreground text-[9px] font-medium"
                 >
                   {valueFormatter(p.actualUsd ?? p.projectedUsd)}
@@ -247,6 +247,20 @@ export function ForecastLineChartSvg({
           );
         })}
       </svg>
+      <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-muted-foreground">
+        <span className="inline-flex items-center gap-1.5">
+          <span className="inline-block h-0.5 w-4 bg-emerald-500 rounded-full" />
+          Solid Green Line = Actual Monthly Sales
+        </span>
+        <span className="inline-flex items-center gap-1.5">
+          <span className="inline-block h-0.5 w-4 border-t-2 border-dashed border-indigo-500" />
+          Dashed Blue Line = Trend &amp; Next 3 Months (*)
+        </span>
+        <span className="inline-flex items-center gap-1.5">
+          <span className="inline-block h-2.5 w-3 rounded-xs bg-indigo-500/20" />
+          Shaded Band = Expected Forecast Range
+        </span>
+      </div>
     </div>
   );
 }
@@ -374,11 +388,20 @@ export function DonutPieChartSvg({
   centerLabel,
   centerValue,
   valueFormatter,
+  itemHeading = "Category",
+  amountHeading = "Sales",
 }: {
-  slices: { label: string; value: number; sharePct: number }[];
+  slices: {
+    label: string;
+    value: number;
+    sharePct: number;
+    level?: "good" | "watch" | "bad";
+  }[];
   centerLabel: string;
   centerValue: string;
   valueFormatter: (v: number) => string;
+  itemHeading?: string;
+  amountHeading?: string;
 }) {
   const total = slices.reduce((s, x) => s + Math.max(0, x.value), 0);
   if (total <= 0 || slices.length === 0) {
@@ -442,29 +465,44 @@ export function DonutPieChartSvg({
       </svg>
 
       <div className="flex-1 w-full space-y-1.5 text-xs">
-        {slices.map((sl, idx) => (
-          <div
-            key={sl.label}
-            className="flex items-center justify-between gap-2"
-          >
-            <div className="flex items-center gap-2 min-w-0">
-              <span
-                className="h-2.5 w-2.5 rounded-sm shrink-0"
-                style={{
-                  backgroundColor:
-                    PIE_HEX_PALETTE[idx % PIE_HEX_PALETTE.length],
-                }}
-              />
-              <span className="truncate font-medium" title={sl.label}>
-                {sl.label}
-              </span>
+        <div className="flex items-center justify-between gap-2 border-b pb-1 text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">
+          <span>{itemHeading}</span>
+          <span>Share % • {amountHeading}</span>
+        </div>
+        {slices.map((sl, idx) => {
+          const numColor =
+            sl.level === "good"
+              ? "text-emerald-600 dark:text-emerald-400"
+              : sl.level === "watch"
+                ? "text-amber-600 dark:text-amber-400"
+                : sl.level === "bad"
+                  ? "text-rose-600 dark:text-rose-400"
+                  : "text-foreground";
+          return (
+            <div
+              key={sl.label}
+              className="flex items-center justify-between gap-2"
+            >
+              <div className="flex items-center gap-2 min-w-0">
+                <span
+                  className="h-2.5 w-2.5 rounded-sm shrink-0"
+                  style={{
+                    backgroundColor:
+                      PIE_HEX_PALETTE[idx % PIE_HEX_PALETTE.length],
+                  }}
+                />
+                <span className="truncate font-medium" title={sl.label}>
+                  {sl.label}
+                </span>
+              </div>
+              <div className="shrink-0 font-mono text-[11px] text-muted-foreground">
+                <strong className={numColor}>{sl.sharePct}</strong>
+                <span className="text-foreground">%</span> •{" "}
+                {valueFormatter(sl.value)}
+              </div>
             </div>
-            <div className="shrink-0 font-mono text-[11px] text-muted-foreground">
-              <strong className="text-foreground">{sl.sharePct}%</strong> •{" "}
-              {valueFormatter(sl.value)}
-            </div>
-          </div>
-        ))}
+          );
+        })}
       </div>
     </div>
   );
@@ -473,6 +511,7 @@ export function DonutPieChartSvg({
 export function WaterfallBridgeSvg({
   steps,
   valueFormatter,
+  grossBase,
 }: {
   steps: {
     label: string;
@@ -480,14 +519,21 @@ export function WaterfallBridgeSvg({
     kind: "start" | "minus" | "end";
   }[];
   valueFormatter: (v: number) => string;
+  grossBase?: number;
 }) {
   if (steps.length === 0) return null;
   const maxVal = Math.max(...steps.map((s) => Math.abs(s.amount)), 1);
+  const revBase =
+    grossBase && grossBase > 0
+      ? grossBase
+      : Math.max(steps.find((s) => s.kind === "start")?.amount ?? 0, 1);
 
   return (
     <div className="space-y-2.5 text-xs">
       {steps.map((st) => {
         const pct = Math.max(3, Math.round((Math.abs(st.amount) / maxVal) * 100));
+        const revSharePct = ((Math.abs(st.amount) / revBase) * 100).toFixed(1);
+        const revShareNum = Number(revSharePct);
         const barColor =
           st.kind === "start"
             ? "bg-indigo-500"
@@ -496,21 +542,28 @@ export function WaterfallBridgeSvg({
               : st.amount >= 0
                 ? "bg-emerald-500"
                 : "bg-rose-600";
+        const valColor =
+          st.kind === "minus"
+            ? "text-rose-600 dark:text-rose-400"
+            : st.kind === "end"
+              ? st.amount >= 0
+                ? revShareNum >= 20
+                  ? "text-emerald-600 dark:text-emerald-400"
+                  : "text-amber-600 dark:text-amber-400"
+                : "text-rose-600 dark:text-rose-400"
+              : "";
         return (
           <div key={st.label} className="space-y-1">
             <div className="flex items-center justify-between gap-2">
               <span className="font-medium">{st.label}</span>
-              <span
-                className={`font-mono font-semibold ${
-                  st.kind === "minus"
-                    ? "text-rose-600 dark:text-rose-400"
-                    : st.kind === "end"
-                      ? "text-emerald-600 dark:text-emerald-400"
-                      : ""
-                }`}
-              >
-                {st.kind === "minus" ? "−" : ""}
-                {valueFormatter(Math.abs(st.amount))}
+              <span className="font-mono font-semibold">
+                <span className={valColor}>
+                  {st.kind === "minus" ? "−" : st.kind === "end" && st.amount < 0 ? "−" : ""}
+                  {valueFormatter(Math.abs(st.amount))}
+                </span>
+                <span className="ml-1.5 text-[10px] font-normal text-muted-foreground">
+                  (<span className={`font-semibold ${valColor || "text-foreground"}`}>{revSharePct}</span>% of sales)
+                </span>
               </span>
             </div>
             <div className="h-2 w-full rounded-full bg-muted overflow-hidden">
@@ -544,10 +597,10 @@ export function TrajectoryLineChartSvg({
   }
   const width = 520;
   const height = 185;
-  const padL = 24;
+  const padL = 42;
   const padR = 24;
   const padT = 18;
-  const padB = 30;
+  const padB = 32;
   const minVal = Math.min(...points.map((p) => p.value), 0);
   const maxVal = Math.max(...points.map((p) => p.value), 100);
   const span = Math.max(maxVal - minVal, 1);
@@ -564,17 +617,28 @@ export function TrajectoryLineChartSvg({
       <svg viewBox={`0 0 ${width} ${height}`} className="w-full h-48 min-w-[320px]">
         {[0, 0.5, 1].map((r) => {
           const y = height - padB - r * (height - padT - padB);
+          const tickVal = Math.round(minVal + span * r);
           return (
-            <line
-              key={r}
-              x1={padL}
-              x2={width - padR}
-              y1={y}
-              y2={y}
-              className="stroke-border"
-              strokeDasharray="3 3"
-              strokeWidth={1}
-            />
+            <g key={r}>
+              <line
+                x1={padL}
+                x2={width - padR}
+                y1={y}
+                y2={y}
+                className="stroke-border"
+                strokeDasharray="3 3"
+                strokeWidth={1}
+              />
+              <text
+                x={padL - 6}
+                y={y + 3}
+                textAnchor="end"
+                className="fill-muted-foreground text-[9px] font-mono"
+              >
+                {tickVal}
+                {unitSuffix}
+              </text>
+            </g>
           );
         })}
         <polyline fill="none" strokeWidth={2.5} className={strokeClass} points={coords} />
@@ -614,6 +678,178 @@ export function TrajectoryLineChartSvg({
           );
         })}
       </svg>
+    </div>
+  );
+}
+
+export function MultiOrgLineChartSvg({
+  data,
+  valueFormatter,
+}: {
+  data: {
+    month: string;
+    merchUsd: number;
+    mangaUsd: number;
+    animeUsd: number;
+  }[];
+  valueFormatter?: (v: number) => string;
+}) {
+  if (!data || data.length === 0) {
+    return (
+      <div className="text-xs text-muted-foreground py-8 text-center">
+        No monthly division history available yet.
+      </div>
+    );
+  }
+
+  const fmt = (v: number) =>
+    valueFormatter ? valueFormatter(v) : v.toLocaleString();
+
+  const width = 560;
+  const height = 225;
+  const padL = 62;
+  const padR = 18;
+  const padT = 18;
+  const padB = 34;
+
+  const maxVal = Math.max(
+    ...data.flatMap((d) => [d.merchUsd, d.mangaUsd, d.animeUsd]),
+    1,
+  );
+  const xPos = (i: number) =>
+    padL + (i / Math.max(data.length - 1, 1)) * (width - padL - padR);
+  const yPos = (v: number) =>
+    height - padB - (Math.max(0, v) / maxVal) * (height - padT - padB);
+
+  const merchCoords = data.map((d, i) => `${xPos(i)},${yPos(d.merchUsd)}`).join(" ");
+  const mangaCoords = data.map((d, i) => `${xPos(i)},${yPos(d.mangaUsd)}`).join(" ");
+  const animeCoords = data.map((d, i) => `${xPos(i)},${yPos(d.animeUsd)}`).join(" ");
+
+  const step = data.length > 10 ? 4 : data.length > 6 ? 2 : 1;
+  const last = data[data.length - 1];
+  const avgMerch =
+    data.reduce((s, d) => s + d.merchUsd, 0) / Math.max(data.length, 1);
+  const avgManga =
+    data.reduce((s, d) => s + d.mangaUsd, 0) / Math.max(data.length, 1);
+  const avgAnime =
+    data.reduce((s, d) => s + d.animeUsd, 0) / Math.max(data.length, 1);
+
+  return (
+    <div className="w-full space-y-2.5 overflow-x-auto">
+      <div className="grid grid-cols-3 gap-2 text-[11px]">
+        <div className="rounded-md border px-2 py-1.5">
+          <div className="text-muted-foreground">Merch avg/mo</div>
+          <div className="font-mono font-semibold text-emerald-600 dark:text-emerald-400">
+            {fmt(avgMerch)}
+          </div>
+        </div>
+        <div className="rounded-md border px-2 py-1.5">
+          <div className="text-muted-foreground">Manga avg/mo</div>
+          <div className="font-mono font-semibold text-amber-600 dark:text-amber-400">
+            {fmt(avgManga)}
+          </div>
+        </div>
+        <div className="rounded-md border px-2 py-1.5">
+          <div className="text-muted-foreground">Anime avg/mo</div>
+          <div className="font-mono font-semibold text-indigo-600 dark:text-indigo-400">
+            {fmt(avgAnime)}
+          </div>
+        </div>
+      </div>
+      <svg
+        viewBox={`0 0 ${width} ${height}`}
+        className="w-full h-56 min-w-[440px]"
+        role="img"
+        aria-label="3-line revenue comparison across Merchandise, Manga, and Anime"
+      >
+        {[0, 0.5, 1].map((r) => {
+          const y = height - padB - r * (height - padT - padB);
+          const v = maxVal * r;
+          return (
+            <g key={r}>
+              <line
+                x1={padL}
+                x2={width - padR}
+                y1={y}
+                y2={y}
+                className="stroke-border"
+                strokeDasharray="3 3"
+                strokeWidth={1}
+              />
+              <text
+                x={padL - 6}
+                y={y + 3}
+                textAnchor="end"
+                className="fill-muted-foreground text-[9px]"
+              >
+                {fmt(v)}
+              </text>
+            </g>
+          );
+        })}
+
+        <polyline
+          fill="none"
+          strokeWidth={2.5}
+          className="stroke-emerald-500"
+          points={merchCoords}
+        />
+        <polyline
+          fill="none"
+          strokeWidth={2.5}
+          className="stroke-amber-500"
+          points={mangaCoords}
+        />
+        <polyline
+          fill="none"
+          strokeWidth={2}
+          className="stroke-indigo-500"
+          points={animeCoords}
+        />
+
+        {data.map((d, i) => {
+          const x = xPos(i);
+          const showLabel = i === 0 || i === data.length - 1 || i % step === 0;
+          return (
+            <g key={d.month}>
+              <circle cx={x} cy={yPos(d.merchUsd)} r={3} className="fill-emerald-500" />
+              <circle cx={x} cy={yPos(d.mangaUsd)} r={3} className="fill-amber-500" />
+              <circle cx={x} cy={yPos(d.animeUsd)} r={2.5} className="fill-indigo-500" />
+              {showLabel && (
+                <text
+                  x={x}
+                  y={height - 10}
+                  textAnchor="middle"
+                  className="fill-muted-foreground text-[9px]"
+                >
+                  {d.month}
+                </text>
+              )}
+              <title>
+                {`${d.month}\nMerchandise: ${fmt(d.merchUsd)}\nManga & LN: ${fmt(d.mangaUsd)}\nAnime: ${fmt(d.animeUsd)}`}
+              </title>
+            </g>
+          );
+        })}
+      </svg>
+
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-muted-foreground">
+        <span className="inline-flex items-center gap-1.5">
+          <span className="inline-block h-2 w-2 rounded-full bg-emerald-500" />
+          <strong className="text-foreground">Merchandise</strong> (Latest:{" "}
+          {fmt(last?.merchUsd ?? 0)})
+        </span>
+        <span className="inline-flex items-center gap-1.5">
+          <span className="inline-block h-2 w-2 rounded-full bg-amber-500" />
+          <strong className="text-foreground">Manga &amp; LN</strong> (Latest:{" "}
+          {fmt(last?.mangaUsd ?? 0)})
+        </span>
+        <span className="inline-flex items-center gap-1.5">
+          <span className="inline-block h-2 w-2 rounded-full bg-indigo-500" />
+          <strong className="text-foreground">Anime</strong> (Latest:{" "}
+          {fmt(last?.animeUsd ?? 0)})
+        </span>
+      </div>
     </div>
   );
 }

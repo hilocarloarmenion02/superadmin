@@ -1,7 +1,8 @@
 "use client";
 
 import { useWorkspace } from "@/components/loxada/admin-shell";
-import { WaterfallBridgeSvg } from "@/components/loxada/charts";
+import { StackedShareBar, WaterfallBridgeSvg } from "@/components/loxada/charts";
+import { AnalyticsVerdict } from "@/components/loxada/verdict-banner";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -99,7 +100,7 @@ export default function ReportsPage() {
   }, [wf]);
 
   const exportConsolidatedCsv = () => {
-    const rate = currency === "PHP" ? 58 : 1;
+    const rate = currency === "PHP" ? snapshot.settings.usdToPhpRate : 1;
     const conv = (usd: number) => (usd * rate).toFixed(2);
     const lines: string[] = [
       `LOXADA ENTERPRISE EXECUTIVE REPORT (${currency})`,
@@ -238,6 +239,54 @@ export default function ReportsPage() {
 
       {tab === "consolidated" && (
         <div className="space-y-6">
+          {wf && (
+            <AnalyticsVerdict
+              level={wf.netMarginPct >= 20 ? "good" : "watch"}
+              headline={`Company keeps ${wf.netMarginPct.toFixed(1)}% (${money(wf.netProfitUsd)}) out of ${money(wf.grossRealizedUsd)} realized sales`}
+              detail={`Direct COGS absorbs ${money(wf.cogsUsd)}, Manga operating expenses take ${money(wf.opExUsd)}, and returns/refunds reduce realized cash by ${money(wf.returnsRefundsUsd)}.`}
+            />
+          )}
+
+          {wf && wf.grossRealizedUsd > 0 && (
+            <Card>
+              <CardHeader className="pb-2">
+                <CardTitle className="text-sm">
+                  Where Every Peso Collected Goes (Share Breakdown)
+                </CardTitle>
+                <CardDescription className="text-xs">
+                  Visual ratio of cost of goods, expenses, returns, and net profit kept
+                </CardDescription>
+              </CardHeader>
+              <CardContent>
+                <StackedShareBar
+                  valueFormatter={money}
+                  segments={[
+                    {
+                      label: "Profit Kept",
+                      value: Math.max(0, wf.netProfitUsd),
+                      colorClass: "bg-emerald-500",
+                    },
+                    {
+                      label: "Item Cost (COGS)",
+                      value: wf.cogsUsd,
+                      colorClass: "bg-indigo-500",
+                    },
+                    {
+                      label: "Operating Expenses",
+                      value: wf.opExUsd,
+                      colorClass: "bg-amber-500",
+                    },
+                    {
+                      label: "Returns & Refunds",
+                      value: wf.returnsRefundsUsd,
+                      colorClass: "bg-rose-500",
+                    },
+                  ]}
+                />
+              </CardContent>
+            </Card>
+          )}
+
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
             <Card className="lg:col-span-6">
               <CardHeader>
@@ -375,15 +424,33 @@ export default function ReportsPage() {
 
       {tab === "monthly" && (
         <Card>
-          <CardHeader>
-            <CardTitle className="text-base flex items-center gap-2">
-              <Clock className="h-4 w-4 text-amber-500" />
-              Monthly Wait-Time, Cancellation &amp; Net Profit Ledger
-            </CardTitle>
-            <CardDescription>
-              Full historical month-by-month audit from operational warehouse
-              facts
-            </CardDescription>
+          <CardHeader className="space-y-2.5">
+            <div>
+              <CardTitle className="text-base flex items-center gap-2">
+                <Clock className="h-4 w-4 text-amber-500" />
+                Monthly Wait-Time, Cancellation &amp; Net Profit Ledger
+              </CardTitle>
+              <CardDescription>
+                Full historical month-by-month audit from operational warehouse
+                facts
+              </CardDescription>
+            </div>
+            {(() => {
+              const badMonths = (intel?.monthlyOps ?? []).filter(
+                (m) => m.statusFlag === "danger",
+              );
+              return (
+                <AnalyticsVerdict
+                  level={badMonths.length > 0 ? "bad" : "good"}
+                  headline={
+                    badMonths.length > 0
+                      ? `${badMonths.length} problem month(s) flagged in warehouse ledger (${badMonths.slice(-3).map((m) => m.month).join(", ")})`
+                      : "All recorded months maintained healthy fulfillment and positive profit"
+                  }
+                  detail="Rows marked RED/FLAG experienced net profit loss or cancel+return rates above 15%."
+                />
+              );
+            })()}
           </CardHeader>
           <CardContent>
             <div className="overflow-x-auto">

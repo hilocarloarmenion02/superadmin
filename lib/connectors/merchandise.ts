@@ -1,4 +1,8 @@
-import { fetchSupabaseRestAll } from "@/lib/connectors/rest";
+import {
+  fetchSupabaseAuthUsersAll,
+  fetchSupabaseRestAll,
+  SupabaseAuthAdminUser,
+} from "@/lib/connectors/rest";
 import {
   EtlQualityLog,
   InventoryMovementRecord,
@@ -368,6 +372,7 @@ export async function extractMerchandiseLive(
     returnsRes,
     invMovRes,
     statusHistRes,
+    authUsersRes,
   ] = await Promise.all([
     fetchSupabaseRestAll<MerchOrderRow>(
       url,
@@ -424,7 +429,13 @@ export async function extractMerchandiseLive(
       key,
       "order_status_history?select=id,order_id,from_status,to_status,from_payment_status,to_payment_status,reason,created_at&order=created_at.desc",
     ),
+    fetchSupabaseAuthUsersAll(url, key),
   ]);
+
+  const authById = new Map<string, SupabaseAuthAdminUser>();
+  if (authUsersRes.ok && authUsersRes.data) {
+    for (const au of authUsersRes.data) authById.set(au.id, au);
+  }
 
   const rawSuppliers =
     suppliersRes.ok && suppliersRes.data ? suppliersRes.data : [];
@@ -512,14 +523,22 @@ export async function extractMerchandiseLive(
         ? unitCostUsdByVariant.get(item.product_variant_id)
         : undefined;
       const qty = Number(item.quantity ?? 1);
+      const auth = ord.user_id ? authById.get(ord.user_id) : undefined;
+      const resolvedEmail =
+        ord.email || auth?.email || "guest@merch.loxada.com";
+      const resolvedName =
+        (ord.email ? ord.email.split("@")[0] : null) ||
+        auth?.fullName ||
+        (auth?.email ? auth.email.split("@")[0] : null) ||
+        "Customer";
       transactions.push({
         id: item.id,
         externalTxId: ord.order_number,
         orgSlug: "merchandise",
         orgName: "Merchandise (LOXADA ACM)",
-        customerId: ord.user_id || ord.email,
-        customerName: ord.email ? ord.email.split("@")[0] : "Customer",
-        customerEmail: ord.email || "guest@merch.loxada.com",
+        customerId: ord.user_id || resolvedEmail,
+        customerName: resolvedName,
+        customerEmail: resolvedEmail,
         titleName: matchedProduct?.series || "Loxada Merch",
         productName: `${item.product_name} (${item.selected_size})`,
         quantity: qty,
@@ -538,14 +557,22 @@ export async function extractMerchandiseLive(
     for (const ord of rawOrders) {
       if (ordersWithItems.has(ord.id)) continue;
       const totalUsd = toUsdBase(ord.total, ord.currency || "PHP");
+      const auth = ord.user_id ? authById.get(ord.user_id) : undefined;
+      const resolvedEmail =
+        ord.email || auth?.email || "guest@merch.loxada.com";
+      const resolvedName =
+        (ord.email ? ord.email.split("@")[0] : null) ||
+        auth?.fullName ||
+        (auth?.email ? auth.email.split("@")[0] : null) ||
+        "Customer";
       transactions.push({
         id: `merch-ord-${ord.id}`,
         externalTxId: ord.order_number,
         orgSlug: "merchandise",
         orgName: "Merchandise (LOXADA ACM)",
-        customerId: ord.user_id || ord.email,
-        customerName: ord.email ? ord.email.split("@")[0] : "Customer",
-        customerEmail: ord.email || "guest@merch.loxada.com",
+        customerId: ord.user_id || resolvedEmail,
+        customerName: resolvedName,
+        customerEmail: resolvedEmail,
         titleName: "Loxada Merch",
         productName: `Order ${ord.order_number}`,
         quantity: 1,
@@ -591,8 +618,9 @@ export async function extractMerchandiseLive(
   for (const prof of rawProfiles) {
     const uOrders = ordersByUser.get(prof.id) ?? [];
     if (prof.role === "admin" && uOrders.length === 0) continue;
+    const auth = authById.get(prof.id);
     const email =
-      uOrders[0]?.email || `${prof.id.slice(0, 8)}@merch.loxada.com`;
+      uOrders[0]?.email || auth?.email || `${prof.id.slice(0, 8)}@merch.loxada.com`;
     const spent = uOrders.reduce(
       (s, o) => s + toUsdBase(o.total, o.currency || "PHP"),
       0,
@@ -601,14 +629,60 @@ export async function extractMerchandiseLive(
     seenEmails.add(email.toLowerCase());
     customers.push({
       id: prof.id,
-      name: prof.full_name || "Customer",
+      name:
+        prof.full_name ||
+        auth?.fullName ||
+        (auth?.email ? auth.email.split("@")[0] : "Customer"),
       email,
       primaryOrgSlug: "merchandise",
       accountType: prof.role || "customer",
       accountStatus: "active",
       totalOrders: uOrders.length,
       totalSpentUsd: Number(spent.toFixed(2)),
-      lastActivityAt: uOrders[0]?.created_at || prof.created_at,
+      createdAt: prof.created_at || auth?.createdAt || undefined,
+      lastSignInAt: auth?.lastSignInAt || undefined,
+      lastActivityAt:
+        uOrders[0]?.created_at ||
+        auth?.lastSignInAt ||
+        prof.created_at ||
+        auth?.createdAt ||
+        now,
+      rfmSegment:
+        spent > 200
+          ? "Champions"
+          : spent > 80
+            ? "Loyal"
+            : uOrders.length > 0
+              ? "Potential"
+              : "At-Risk",
+    });
+  }
+
+  for (const au of authById.values()) {
+    if (seenIds.has(au.id)) continue;
+    if (au.role === "admin") continue;
+    if (au.email && seenEmails.has(au.email.toLowerCase())) continue;
+    const uOrders = ordersByUser.get(au.id) ?? [];
+    const spent = uOrders.reduce(
+      (s, o) => s + toUsdBase(o.total, o.currency || "PHP"),
+      0,
+    );
+    const email = au.email || `${au.id.slice(0, 8)}@merch.loxada.com`;
+    seenIds.add(au.id);
+    seenEmails.add(email.toLowerCase());
+    customers.push({
+      id: au.id,
+      name: au.fullName || email.split("@")[0] || "Customer",
+      email,
+      primaryOrgSlug: "merchandise",
+      accountType: au.role || "customer",
+      accountStatus: "active",
+      totalOrders: uOrders.length,
+      totalSpentUsd: Number(spent.toFixed(2)),
+      createdAt: au.createdAt || undefined,
+      lastSignInAt: au.lastSignInAt || undefined,
+      lastActivityAt:
+        uOrders[0]?.created_at || au.lastSignInAt || au.createdAt || now,
       rfmSegment:
         spent > 200
           ? "Champions"

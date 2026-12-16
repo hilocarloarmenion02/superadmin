@@ -168,10 +168,11 @@ export default function WarehousePage() {
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
           <Card>
             <CardHeader className="pb-2">
-              <CardDescription>Records Extracted / Loaded</CardDescription>
+              <CardDescription>Extracted / Saved to DW</CardDescription>
             </CardHeader>
-            <CardContent className="text-2xl font-bold">
-              {latestRun.recordsExtracted} / {latestRun.recordsLoaded}
+            <CardContent className="text-xl font-bold">
+              {latestRun.recordsExtracted.toLocaleString()} extracted •{" "}
+              {latestRun.recordsLoaded.toLocaleString()} saved
             </CardContent>
           </Card>
           <Card>
@@ -195,7 +196,7 @@ export default function WarehousePage() {
               <CardDescription>Live Merch SKUs Synced</CardDescription>
             </CardHeader>
             <CardContent className="text-2xl font-bold">
-              {latestRun.reconciliation.merchLiveProductsCount}
+              {latestRun.reconciliation.merchLiveProductsCount.toLocaleString()} SKUs
             </CardContent>
           </Card>
         </div>

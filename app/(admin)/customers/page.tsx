@@ -91,7 +91,7 @@ export default function CustomersPage() {
             <CardDescription>Total Customers</CardDescription>
           </CardHeader>
           <CardContent className="text-2xl font-bold">
-            {snapshot.customers.length}
+            {snapshot.customers.length.toLocaleString()} accounts
           </CardContent>
         </Card>
         <Card>
@@ -99,7 +99,7 @@ export default function CustomersPage() {
             <CardDescription>Top Spenders (Champions)</CardDescription>
           </CardHeader>
           <CardContent className="text-2xl font-bold">
-            {championsCount}
+            {championsCount.toLocaleString()} Champions
           </CardContent>
         </Card>
         <Card>
@@ -167,6 +167,8 @@ export default function CustomersPage() {
                   <th className="py-2.5 pr-3">Email</th>
                   <th className="py-2.5 pr-3">Primary Org</th>
                   <th className="py-2.5 pr-3">Account Tier</th>
+                  <th className="py-2.5 pr-3">Joined</th>
+                  <th className="py-2.5 pr-3">Last Active</th>
                   <th className="py-2.5 pr-3">RFM Cluster</th>
                   <th className="py-2.5 pr-3">Orders</th>
                   <th className="py-2.5 text-right">Total Spent</th>
@@ -183,6 +185,12 @@ export default function CustomersPage() {
                       {c.primaryOrgSlug}
                     </td>
                     <td className="py-2.5 pr-3">{c.accountType}</td>
+                    <td className="py-2.5 pr-3 font-mono text-[11px] text-muted-foreground">
+                      {c.createdAt ? c.createdAt.slice(0, 10) : "—"}
+                    </td>
+                    <td className="py-2.5 pr-3 font-mono text-[11px] text-muted-foreground">
+                      {c.lastActivityAt ? c.lastActivityAt.slice(0, 10) : "—"}
+                    </td>
                     <td className="py-2.5 pr-3">
                       <Badge
                         variant={

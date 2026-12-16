@@ -19,6 +19,8 @@ import {
 import { PrescriptiveDecision } from "@/lib/types";
 import {
   AlertTriangle,
+  Check,
+  Copy,
   History,
   Layers,
   Sparkles,
@@ -33,6 +35,7 @@ export default function InsightsPage() {
   const { snapshot, money } = useWorkspace();
   const router = useRouter();
   const [busyId, setBusyId] = useState<string | null>(null);
+  const [copiedId, setCopiedId] = useState<string | null>(null);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
 
   const intel = snapshot.intelligence;
@@ -52,6 +55,86 @@ export default function InsightsPage() {
       computeSalesForecast(snapshot.transactions, snapshot.subscriptionFacts),
     [snapshot.transactions, snapshot.subscriptionFacts],
   );
+
+  const ipGapVerdict = useMemo(() => {
+    const cov = intel?.franchiseCoverage ?? [];
+    if (cov.length === 0) {
+      return {
+        level: "watch" as const,
+        headline: "Sync warehouse data to inspect cross-store series links",
+        detail: "Once Manga, Anime, and Merchandise titles are extracted, missing cross-unit adaptations appear here.",
+      };
+    }
+    const merchNoAnime = cov.find(
+      (r) => r.merchRevenueUsd > 0 && r.animeEpisodes === 0,
+    );
+    const animeGap = cov.find(
+      (r) => r.animeEpisodes > 0 && r.merchRevenueUsd < 50,
+    );
+    if (!merchNoAnime && !animeGap) {
+      return {
+        level: "good" as const,
+        headline: "Top franchises show multi-division presence",
+        detail: "Your leading IPs span both Merchandise sales and Anime streaming episodes.",
+      };
+    }
+    return {
+      level: "watch" as const,
+      headline: `${cov.length} top IPs lack full cross-division monetization`,
+      detail: `${merchNoAnime ? `${merchNoAnime.franchise} earns ${money(merchNoAnime.merchRevenueUsd)} in Merch with 0 Anime episodes. ` : ""}${animeGap ? `${animeGap.franchise} rates ${animeGap.animeRating.toFixed(1)}/10 on Anime with ${money(animeGap.merchRevenueUsd)} Merch sales.` : ""}`.trim(),
+    };
+  }, [intel?.franchiseCoverage, money]);
+
+  const forecastVerdict = useMemo(() => {
+    const actuals = forecastPoints.filter((p) => p.actualUsd !== null);
+    const projs = forecastPoints.filter((p) => p.actualUsd === null);
+    const lastActual = actuals[actuals.length - 1];
+    const lastProj = projs[projs.length - 1];
+    if (!lastActual || !lastProj) {
+      return {
+        level: "watch" as const,
+        headline: "Not enough monthly points to project Q+1",
+        detail: "At least 2 completed months of store orders are required.",
+      };
+    }
+    const base = Math.max(lastActual.actualUsd ?? 0, 1);
+    const pctDiff = Number(
+      (((lastProj.projectedUsd - base) / base) * 100).toFixed(1),
+    );
+    return lastProj.projectedUsd >= (lastActual.actualUsd ?? 0)
+      ? {
+          level: "good" as const,
+          headline: `Upward outlook: ${lastProj.period.replace(" (Proj)", "")} projected at ${money(lastProj.projectedUsd)} (+${pctDiff}% vs ${lastActual.period})`,
+          detail: "Dashed blue line traces the linear trend across the last 12 months with an 8%–24% range band.",
+        }
+      : {
+          level: "watch" as const,
+          headline: `Post-spike cool-down expected: ${lastProj.period.replace(" (Proj)", "")} at ${money(lastProj.projectedUsd)} (${pctDiff}% vs ${lastActual.period})`,
+          detail: "Recent promo peaks sit above baseline trend — run coordinated drops across Merch and Manga to sustain momentum.",
+        };
+  }, [forecastPoints, money]);
+
+  const handleCopyBrief = async (decision: PrescriptiveDecision) => {
+    const metricsText = Object.entries(decision.supportingMetrics || {})
+      .map(([k, v]) => `- ${k}: ${String(v)}`)
+      .join("\n");
+    const brief = [
+      `[LOXADA EXECUTIVE BRIEF -> ${decision.targetOrgSlug.toUpperCase()} TEAM]`,
+      decision.title,
+      "",
+      decision.recommendationText,
+      metricsText ? `\nSupporting Metrics:\n${metricsText}` : "",
+    ]
+      .filter(Boolean)
+      .join("\n");
+    try {
+      await navigator.clipboard.writeText(brief);
+      setCopiedId(decision.id);
+      setTimeout(() => setCopiedId((prev) => (prev === decision.id ? null : prev)), 2500);
+    } catch {
+      setStatusMessage("Copy to clipboard blocked by browser — copy text directly from card.");
+    }
+  };
 
   const handleDismiss = async (decision: PrescriptiveDecision) => {
     setBusyId(decision.id);
@@ -104,11 +187,7 @@ export default function InsightsPage() {
               Matches top Manga &amp; Merchandise series across all three divisions to spot untapped revenue
             </CardDescription>
           </div>
-          <AnalyticsVerdict
-            level="watch"
-            headline="High-demand titles are isolated inside single stores"
-            detail="Your #1 Merch series has no Anime adaptation, and your top-followed Manga titles have no Merch items or Anime episodes yet."
-          />
+          <AnalyticsVerdict {...ipGapVerdict} />
         </CardHeader>
         <CardContent>
           <div className="overflow-x-auto">
@@ -169,11 +248,7 @@ export default function InsightsPage() {
                 Estimates the next 3 months of sales based on past monthly trends
               </CardDescription>
             </div>
-            <AnalyticsVerdict
-              level="good"
-              headline="Projected range across next quarter"
-              detail="Shows expected monthly sales (dashed line) alongside an 8%–24% normal high/low confidence band."
-            />
+            <AnalyticsVerdict {...forecastVerdict} />
           </CardHeader>
           <CardContent className="space-y-4">
             <ForecastLineChartSvg
@@ -222,7 +297,12 @@ export default function InsightsPage() {
                   ? `${intel?.stockoutRunway.length} item(s) within 90-day sellout window`
                   : "No urgent sellouts expected soon"
               }
-              detail="Items with 21 days or less left should be reordered early to cover supplier restock lead time (10 days)."
+              detail={
+                intel?.supplyHealth.avgSupplierLeadDays !== null &&
+                intel?.supplyHealth.avgSupplierLeadDays !== undefined
+                  ? `Items with 21 days or less left should be reordered early to cover supplier restock lead time (${intel.supplyHealth.avgSupplierLeadDays.toFixed(1)} days avg).`
+                  : "Items with 21 days or less left should be reordered early before stock hits zero."
+              }
             />
           </CardHeader>
           <CardContent>
@@ -430,18 +510,38 @@ export default function InsightsPage() {
                     </div>
                     <h3 className="font-semibold text-sm mt-1.5">{d.title}</h3>
                   </div>
-                  {d.status !== "dismissed" && (
+                  <div className="flex items-center gap-1 shrink-0">
                     <Button
                       size="sm"
-                      variant="ghost"
-                      className="h-7 text-xs gap-1 text-muted-foreground shrink-0"
-                      disabled={busyId === d.id}
-                      onClick={() => handleDismiss(d)}
+                      variant="outline"
+                      className="h-7 text-xs gap-1"
+                      onClick={() => handleCopyBrief(d)}
                     >
-                      <XCircle className="h-3.5 w-3.5" />
-                      Hide
+                      {copiedId === d.id ? (
+                        <>
+                          <Check className="h-3 w-3 text-emerald-500" />
+                          Copied Brief
+                        </>
+                      ) : (
+                        <>
+                          <Copy className="h-3 w-3" />
+                          Copy Brief
+                        </>
+                      )}
                     </Button>
-                  )}
+                    {d.status !== "dismissed" && (
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        className="h-7 text-xs gap-1 text-muted-foreground"
+                        disabled={busyId === d.id}
+                        onClick={() => handleDismiss(d)}
+                      >
+                        <XCircle className="h-3.5 w-3.5" />
+                        Hide
+                      </Button>
+                    )}
+                  </div>
                 </div>
                 <p className="text-muted-foreground leading-relaxed">
                   {d.recommendationText}

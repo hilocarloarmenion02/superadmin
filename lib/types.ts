@@ -105,6 +105,8 @@ export interface UnifiedCustomer {
   accountStatus: "active" | "suspended";
   totalOrders: number;
   totalSpentUsd: number;
+  createdAt?: string;
+  lastSignInAt?: string;
   lastActivityAt: string;
   rfmSegment: "Champions" | "Loyal" | "Potential" | "At-Risk";
 }
@@ -329,6 +331,11 @@ export interface WholeLoxadaIntelligence {
     valueUsd: number;
     sharePct: number;
   }[];
+  merchFranchisesPie: {
+    label: string;
+    valueUsd: number;
+    sharePct: number;
+  }[];
   monthlyOps: {
     month: string;
     orders: number;
@@ -339,6 +346,7 @@ export interface WholeLoxadaIntelligence {
     opExAndReturnsUsd: number;
     netProfitUsd: number;
     statusFlag: "ok" | "warn" | "danger";
+    lossCause: "healthy" | "cancellations" | "opex_overrun";
   }[];
   franchiseCoverage: {
     franchise: string;
@@ -347,6 +355,7 @@ export interface WholeLoxadaIntelligence {
     animeEpisodes: number;
     merchRevenueUsd: number;
     gapNote: string;
+    originType: "shared" | "merch_licensed" | "manga_orig" | "anime_orig";
   }[];
   supplyHealth: {
     trackedVariantProducts: number;
@@ -392,6 +401,80 @@ export interface WholeLoxadaIntelligence {
     archivedVersionsTotal: number;
     recentChanges: { table: string; count: number }[];
   };
+  orgSharePie: {
+    label: string;
+    orgSlug: string;
+    valueUsd: number;
+    sharePct: number;
+  }[];
+  yearlyPerformance: {
+    year: string;
+    grossUsd: number;
+    mangaUsd: number;
+    merchUsd: number;
+    animeUsd: number;
+    netProfitUsd: number;
+    orders: number;
+    cancelRatePct: number;
+    yoyGrowthPct: number | null;
+  }[];
+  unitEconomics: {
+    orgSlug: string;
+    orgCode: string;
+    orgName: string;
+    grossUsd: number;
+    sharePct: number;
+    cogsUsd: number;
+    opExUsd: number;
+    returnsUsd: number;
+    netProfitUsd: number;
+    netMarginPct: number;
+    orderCount: number;
+    cancelledCount: number;
+    cancelRatePct: number;
+    verdict: "good" | "watch" | "bad";
+  }[];
+  catalogProductivity: {
+    totalProducts: number;
+    sellingProducts: number;
+    unsoldProducts: number;
+    unsoldPct: number;
+    top10SharePct: number;
+    mangaTotal: number;
+    mangaSelling: number;
+    merchTotal: number;
+    merchSelling: number;
+    topItems: {
+      name: string;
+      orgSlug: string;
+      revenueUsd: number;
+      unitsSold: number;
+    }[];
+  };
+  buyerRetention: {
+    totalBuyers: number;
+    oneTimeBuyers: number;
+    repeatBuyers: number;
+    repeatRatePct: number;
+    repeatRevenueSharePct: number;
+    oneTimeAvgSpendUsd: number;
+    repeatAvgSpendUsd: number;
+    dormantBuyers180d: number;
+    crossOrgOverlapCount: number;
+  };
+  dataProvenance: {
+    organicItemsCount: number;
+    simulatedItemsCount: number;
+    simulatedSharePct: number;
+    archivedVersionsTotal: number;
+    priceChangesCount: number;
+  };
+  monthlyOrgSeries: {
+    month: string;
+    merchUsd: number;
+    mangaUsd: number;
+    animeUsd: number;
+  }[];
 }
 
 export interface LoxadaWorkspaceSnapshot {

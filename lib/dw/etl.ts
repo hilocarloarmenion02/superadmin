@@ -40,6 +40,7 @@ export interface EtlExecutionBundle {
     orderStatusEvents: OrderStatusEventRecord[];
   };
   suppliersCount: number;
+  merchSuppliersCount: number;
 }
 
 async function resolveConnectorCredentials(
@@ -422,11 +423,21 @@ export async function runLoxadaEtlPipeline(
       }
 
       if (transactions.length > 0) {
-        await upsertInChunks(
-          "stg_transactions",
-          transactions.map((tx) => ({
+        // Deduplicate line-level staging key so multi-item Merch/Manga orders never collide inside a batch
+        await supabase
+          .from("stg_transactions")
+          .delete()
+          .not("external_tx_id", "like", "%::%");
+        const seenStgTx = new Set<string>();
+        const stgTxRows: Record<string, unknown>[] = [];
+        for (const tx of transactions) {
+          const lineKey = `${tx.externalTxId}::${tx.id}`;
+          const dedupKey = `${tx.orgSlug}:${lineKey}`;
+          if (seenStgTx.has(dedupKey)) continue;
+          seenStgTx.add(dedupKey);
+          stgTxRows.push({
             organization_slug: tx.orgSlug,
-            external_tx_id: tx.externalTxId,
+            external_tx_id: lineKey,
             customer_external_id: tx.customerId,
             customer_name: tx.customerName,
             customer_email: tx.customerEmail,
@@ -442,7 +453,11 @@ export async function runLoxadaEtlPipeline(
             tx_status: tx.txStatus,
             tx_date: tx.txDate,
             extracted_at: startedAt,
-          })),
+          });
+        }
+        await upsertInChunks(
+          "stg_transactions",
+          stgTxRows,
           "organization_slug,external_tx_id",
         );
       }
@@ -575,20 +590,61 @@ export async function runLoxadaEtlPipeline(
         await upsertInChunks("dim_time", timeRows, "time_id", 400);
       }
 
+      // Helper to read dimensions above PostgREST's 1,000-row cap
+      const fetchAllDim = async <T extends Record<string, unknown>>(
+        table: string,
+        cols: string,
+        orderCol: string,
+        eqCol?: string,
+        eqVal?: unknown,
+      ): Promise<T[]> => {
+        const rows: T[] = [];
+        let offset = 0;
+        const pageSize = 1000;
+        while (offset < 100000) {
+          let q = supabase
+            .from(table)
+            .select(cols)
+            .order(orderCol, { ascending: true })
+            .range(offset, offset + pageSize - 1);
+          if (eqCol !== undefined) q = q.eq(eqCol, eqVal);
+          const { data, error } = await q;
+          if (error || !data || data.length === 0) break;
+          rows.push(...(data as unknown as T[]));
+          if (data.length < pageSize) break;
+          offset += data.length;
+        }
+        return rows;
+      };
+
       // Resolve Surrogate Keys
-      const [orgDimRes, catDimRes, titleDimRes, userDimRes, currentProdRes] =
+      const [orgDimRes, catDimRes, titleDimRes, userDimRows, currentProdRows] =
         await Promise.all([
           supabase.from("dim_organization").select("org_key, org_slug"),
           supabase.from("dim_category").select("category_key, category_slug"),
           supabase.from("dim_title").select("title_key, title_slug"),
-          supabase.from("dim_user").select("user_key, external_user_id"),
-          supabase
-            .from("dim_product")
-            .select(
-              "product_key, natural_product_id, org_key, product_name, category, unit_price",
-            )
-            .eq("is_current", true),
+          fetchAllDim<{ user_key: number; external_user_id: string }>(
+            "dim_user",
+            "user_key, external_user_id",
+            "user_key",
+          ),
+          fetchAllDim<{
+            product_key: number;
+            natural_product_id: string;
+            org_key: number;
+            product_name: string;
+            category: string;
+            unit_price: number;
+          }>(
+            "dim_product",
+            "product_key, natural_product_id, org_key, product_name, category, unit_price",
+            "product_key",
+            "is_current",
+            true,
+          ),
         ]);
+      const userDimRes = { data: userDimRows };
+      const currentProdRes = { data: currentProdRows };
 
       const orgKeyBySlug = new Map(
         (orgDimRes.data ?? []).map((r) => [r.org_slug, r.org_key]),
@@ -602,7 +658,10 @@ export async function runLoxadaEtlPipeline(
       const userKeyByExt = new Map(
         (userDimRes.data ?? []).map((r) => [r.external_user_id, r.user_key]),
       );
-      const fallbackUserKey = (userDimRes.data ?? [])[0]?.user_key;
+      const liveCustIds = new Set(allCustomers.map((c) => c.id));
+      const fallbackUserKey =
+        (userDimRes.data ?? []).find((r) => liveCustIds.has(r.external_user_id))
+          ?.user_key ?? (userDimRes.data ?? [])[0]?.user_key;
 
       // 3f. dim_supplier (Manga suppliers + Merchandise supplier_registry)
       const mangaOrgKey = orgKeyBySlug.get("manga");
@@ -709,10 +768,18 @@ export async function runLoxadaEtlPipeline(
         }
       }
 
-      const { data: activeProds } = await supabase
-        .from("dim_product")
-        .select("product_key, natural_product_id, org_key, product_name")
-        .eq("is_current", true);
+      const activeProds = await fetchAllDim<{
+        product_key: number;
+        natural_product_id: string;
+        org_key: number;
+        product_name: string;
+      }>(
+        "dim_product",
+        "product_key, natural_product_id, org_key, product_name",
+        "product_key",
+        "is_current",
+        true,
+      );
 
       const prodKeyByOrgExt = new Map(
         (activeProds ?? []).map((r) => [
@@ -750,12 +817,22 @@ export async function runLoxadaEtlPipeline(
         .filter((r): r is NonNullable<typeof r> => r !== null);
 
       if (factSalesRows.length > 0) {
+        await supabase
+          .from("fact_sales")
+          .delete()
+          .not("source_tx_key", "like", "manga:%")
+          .not("source_tx_key", "like", "merchandise:%")
+          .not("source_tx_key", "like", "anime:%");
         await upsertInChunks("fact_sales", factSalesRows, "source_tx_key", 350);
       }
 
-      // 3i. fact_subs (Anime only)
+      // 3i. fact_subs (Anime only — replace cleanly so old sandbox keys never inflate active counts)
       const animeOrgKey = orgKeyBySlug.get("anime");
       if (animeOrgKey && fallbackUserKey && subscriptionFacts.length > 0) {
+        await supabase
+          .from("fact_subs")
+          .delete()
+          .not("source_sub_key", "like", "anime-sub-live-%");
         const factSubRows = subscriptionFacts.map((s) => ({
           source_sub_key: s.id,
           org_key: animeOrgKey,
@@ -831,12 +908,24 @@ export async function runLoxadaEtlPipeline(
         .filter((r): r is NonNullable<typeof r> => r !== null);
 
       if (factEngRows.length > 0) {
+        await supabase
+          .from("fact_engagement")
+          .delete()
+          .not("source_engagement_key", "like", "eng-manga-live-%")
+          .not("source_engagement_key", "like", "eng-anime-live-%");
         await upsertInChunks(
           "fact_engagement",
           factEngRows,
           "source_engagement_key",
           350,
         );
+      }
+
+      // Remove any leftover non-department sandbox rows from dim_user (SCD dim_product history is untouched)
+      try {
+        await supabase.from("dim_user").delete().like("email", "%@loxada.io");
+      } catch {
+        // Ignore if still FK-referenced by legacy rows
       }
 
       recordsLoaded =
@@ -1012,5 +1101,6 @@ export async function runLoxadaEtlPipeline(
       orderStatusEvents: merchResult.orderStatusEvents,
     },
     suppliersCount: mangaResult.suppliers.length + merchResult.suppliers.length,
+    merchSuppliersCount: merchResult.suppliers.length,
   };
 }

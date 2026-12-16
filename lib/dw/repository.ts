@@ -496,6 +496,7 @@ export async function getWorkspaceSnapshot(): Promise<LoxadaWorkspaceSnapshot> {
         subscriptionFacts: liveBundle.subscriptionFacts,
         ops: liveBundle.ops,
         suppliersCount: liveBundle.suppliersCount,
+        merchSuppliersCount: liveBundle.merchSuppliersCount,
       }
     : {
         ...warehouseData!,
@@ -507,7 +508,7 @@ export async function getWorkspaceSnapshot(): Promise<LoxadaWorkspaceSnapshot> {
   );
 
   let mergedProducts = baseData.products;
-  if (schemaMigrated) {
+  if (schemaMigrated && effectiveMode === "live") {
     try {
       const { data: stgRows } = await supabase
         .from("stg_products")
@@ -694,6 +695,7 @@ export async function getWorkspaceSnapshot(): Promise<LoxadaWorkspaceSnapshot> {
     bronzeHistoryCount,
     recentChanges,
     latestRunAt: etlRuns[0]?.finishedAt ?? null,
+    merchSuppliersCount: baseData.merchSuppliersCount,
   });
 
   // Merge live threshold-generated decisions with any persisted user statuses (suppressing obsolete live-* rows)

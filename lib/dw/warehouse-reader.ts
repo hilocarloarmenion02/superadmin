@@ -30,18 +30,46 @@ async function readBronzeAll(
   schema: "src_manga" | "src_anime" | "src_merch",
   table: string,
 ): Promise<Record<string, unknown>[]> {
+  const allRows: Record<string, unknown>[] = [];
+  let offset = 0;
+  const pageSize = 1000;
   try {
-    const { data, error } = await supabase.rpc("read_bronze_table", {
-      p_schema: schema,
-      p_table: table,
-      p_limit: 10000,
-      p_offset: 0,
-    });
-    if (error || !Array.isArray(data)) return [];
-    return data as Record<string, unknown>[];
+    while (offset < 100000) {
+      const { data, error } = await supabase.rpc("read_bronze_table", {
+        p_schema: schema,
+        p_table: table,
+        p_limit: pageSize,
+        p_offset: offset,
+      });
+      if (error || !Array.isArray(data) || data.length === 0) break;
+      allRows.push(...(data as Record<string, unknown>[]));
+      if (data.length < pageSize) break;
+      offset += data.length;
+    }
+    return allRows;
   } catch {
-    return [];
+    return allRows;
   }
+}
+
+async function selectAllPaged(
+  supabase: SupabaseClient,
+  table: string,
+  orderCol?: string,
+) {
+  const allRows: Record<string, unknown>[] = [];
+  let offset = 0;
+  const pageSize = 1000;
+  while (offset < 100000) {
+    let q = supabase.from(table).select("*").range(offset, offset + pageSize - 1);
+    if (orderCol) q = q.order(orderCol, { ascending: true });
+    const { data, error } = await q;
+    if (error || !data || data.length === 0) break;
+    allRows.push(...(data as Record<string, unknown>[]));
+    if (data.length < pageSize) break;
+    offset += data.length;
+  }
+  return { data: allRows };
 }
 
 export async function loadSnapshotFromWarehouse(
@@ -53,14 +81,14 @@ export async function loadSnapshotFromWarehouse(
     organizations.filter((o) => o.status !== "inactive").map((o) => o.slug),
   );
 
-  // Query core Silver/Gold DW tables in parallel
+  // Query core Silver/Gold DW tables with full pagination (bypassing 1,000-row PostgREST cap)
   const [stgProdRes, stgTxRes, dimUserRes, factSubsRes, factEngRes, dimOrgRes, dimTitleRes] =
     await Promise.all([
-      supabase.from("stg_products").select("*").limit(10000),
-      supabase.from("stg_transactions").select("*").limit(10000),
-      supabase.from("dim_user").select("*").limit(10000),
-      supabase.from("fact_subs").select("*").limit(2000),
-      supabase.from("fact_engagement").select("*").limit(2000),
+      selectAllPaged(supabase, "stg_products", "id"),
+      selectAllPaged(supabase, "stg_transactions", "id"),
+      selectAllPaged(supabase, "dim_user", "user_key"),
+      selectAllPaged(supabase, "fact_subs", "subs_id"),
+      selectAllPaged(supabase, "fact_engagement", "engagement_id"),
       supabase.from("dim_organization").select("org_key, org_slug"),
       supabase.from("dim_title").select("title_key, title_slug, title_name"),
     ]);
@@ -85,6 +113,10 @@ export async function loadSnapshotFromWarehouse(
     mangaRefundsRaw,
     mangaMovsRaw,
     mangaVarsRaw,
+    animeSubsRaw,
+    animePayReqsRaw,
+    mangaProfsRaw,
+    merchProfsRaw,
   ] = await Promise.all([
     readBronzeAll(supabase, "src_merch", "product_variants"),
     readBronzeAll(supabase, "src_merch", "products"),
@@ -104,6 +136,10 @@ export async function loadSnapshotFromWarehouse(
     readBronzeAll(supabase, "src_manga", "refunds"),
     readBronzeAll(supabase, "src_manga", "inventory_movements"),
     readBronzeAll(supabase, "src_manga", "product_variants"),
+    readBronzeAll(supabase, "src_anime", "subscriptions"),
+    readBronzeAll(supabase, "src_anime", "payment_requests"),
+    readBronzeAll(supabase, "src_manga", "profiles"),
+    readBronzeAll(supabase, "src_merch", "profiles"),
   ]);
 
   const products: UnifiedProduct[] = (stgProdRes.data ?? [])
@@ -166,9 +202,13 @@ export async function loadSnapshotFromWarehouse(
     if (c !== undefined) mangaItemCostMap.set(`manga-oi-${oi.id}`, c);
   }
 
-  const transactions: UnifiedTransaction[] = (stgTxRes.data ?? []).map((t) => {
+  const baseTransactions: UnifiedTransaction[] = (stgTxRes.data ?? []).map((t) => {
     const slug = String(t.organization_slug);
     const prodExtId = String(t.product_external_id);
+    const rawExtTx = String(t.external_tx_id || "");
+    const cleanExtTx = rawExtTx.includes("::")
+      ? rawExtTx.split("::")[0]
+      : rawExtTx;
     const unitCostUsd =
       slug === "merchandise"
         ? merchItemCostMap.get(prodExtId)
@@ -177,7 +217,7 @@ export async function loadSnapshotFromWarehouse(
           : undefined;
     return {
       id: prodExtId,
-      externalTxId: String(t.external_tx_id),
+      externalTxId: cleanExtTx,
       orgSlug: slug,
       orgName: orgNameMap.get(slug) || slug,
       customerId: String(t.customer_external_id || "cust"),
@@ -196,6 +236,56 @@ export async function loadSnapshotFromWarehouse(
       source: "live_supabase",
     };
   });
+
+  // Ensure Anime payment_requests are present in DW Archive even if stg_transactions missed Anime rows
+  const hasAnimeStgTx = baseTransactions.some((t) => t.orgSlug === "anime");
+  const animeFallbackTxs: UnifiedTransaction[] =
+    !hasAnimeStgTx && animePayReqsRaw.length > 0
+      ? animePayReqsRaw.map((pr) => {
+          const normStatus = String(pr.status || "").toLowerCase();
+          const paymentStatus: UnifiedTransaction["paymentStatus"] =
+            normStatus === "approved" || normStatus === "paid"
+              ? "paid"
+              : normStatus === "rejected" || normStatus === "failed"
+                ? "failed"
+                : "pending";
+          const txStatus: UnifiedTransaction["txStatus"] =
+            normStatus === "approved" || normStatus === "paid"
+              ? "completed"
+              : normStatus === "rejected" || normStatus === "cancelled"
+                ? "cancelled"
+                : "processing";
+          const amtUsd = toUsd(pr.amount, "PHP");
+          const uid = String(pr.user_id || "anime-user");
+          const prIdStr = String(pr.id);
+          return {
+            id: `anime-pr-${prIdStr}`,
+            externalTxId: String(
+              pr.reference_number || `ANM-PR-${prIdStr.slice(0, 8)}`,
+            ),
+            orgSlug: "anime",
+            orgName: orgNameMap.get("anime") || "Anime",
+            customerId: uid,
+            customerName: `Anime User ${uid.slice(0, 8)}`,
+            customerEmail: `${uid.slice(0, 8)}@anime.loxada.com`,
+            titleName: String(pr.plan || "Anime Subscription"),
+            productName: `Anime Plan: ${String(pr.plan || "Premium")}`,
+            quantity: 1,
+            unitPriceUsd: amtUsd,
+            totalAmountUsd: amtUsd,
+            paymentMethod: String(pr.payment_method || "gcash"),
+            paymentStatus,
+            txStatus,
+            txDate: String(pr.created_at || new Date().toISOString()),
+            source: "live_supabase",
+          };
+        })
+      : [];
+
+  const transactions: UnifiedTransaction[] = [
+    ...baseTransactions,
+    ...animeFallbackTxs,
+  ];
 
   // Map variants from Bronze src_merch & src_manga
   const merchProdById = new Map(merchProdsRaw.map((p) => [String(p.id), p]));
@@ -251,22 +341,38 @@ export async function loadSnapshotFromWarehouse(
     if (tx.txDate > prev.lastAt) prev.lastAt = tx.txDate;
     custOrders.set(tx.customerId, prev);
   }
-  const customers: UnifiedCustomer[] = (dimUserRes.data ?? []).map((u) => {
-    const extId = String(u.external_user_id);
-    const stats = custOrders.get(extId);
-    return {
-      id: extId,
-      name: String(u.user_name),
-      email: String(u.email || ""),
-      primaryOrgSlug: String(u.primary_org_slug || "merchandise"),
-      accountType: String(u.account_type || "customer"),
-      accountStatus: (u.account_status as "active" | "suspended") || "active",
-      totalOrders: stats?.orders.size ?? 0,
-      totalSpentUsd: Number((stats?.spent ?? 0).toFixed(2)),
-      lastActivityAt: stats?.lastAt ?? new Date().toISOString(),
-      rfmSegment: (u.rfm_segment as UnifiedCustomer["rfmSegment"]) || "Potential",
-    };
-  });
+  const createdAtByExtId = new Map<string, string>();
+  for (const p of [...mangaProfsRaw, ...merchProfsRaw]) {
+    if (p.id && p.created_at) {
+      createdAtByExtId.set(String(p.id), String(p.created_at));
+    }
+  }
+  for (const s of animeSubsRaw) {
+    if (s.user_id && s.created_at && !createdAtByExtId.has(String(s.user_id))) {
+      createdAtByExtId.set(String(s.user_id), String(s.created_at));
+    }
+  }
+
+  const customers: UnifiedCustomer[] = (dimUserRes.data ?? [])
+    .filter((u) => !String(u.email || "").toLowerCase().endsWith("@loxada.io"))
+    .map((u) => {
+      const extId = String(u.external_user_id);
+      const stats = custOrders.get(extId);
+      const createdAt = createdAtByExtId.get(extId);
+      return {
+        id: extId,
+        name: String(u.user_name),
+        email: String(u.email || ""),
+        primaryOrgSlug: String(u.primary_org_slug || "merchandise"),
+        accountType: String(u.account_type || "customer"),
+        accountStatus: (u.account_status as "active" | "suspended") || "active",
+        totalOrders: stats?.orders.size ?? 0,
+        totalSpentUsd: Number((stats?.spent ?? 0).toFixed(2)),
+        createdAt,
+        lastActivityAt: stats?.lastAt ?? createdAt ?? new Date().toISOString(),
+        rfmSegment: (u.rfm_segment as UnifiedCustomer["rfmSegment"]) || "Potential",
+      };
+    });
 
   const orgSlugByKey = new Map(
     (dimOrgRes.data ?? []).map((o) => [o.org_key, String(o.org_slug)]),
@@ -275,19 +381,65 @@ export async function loadSnapshotFromWarehouse(
     (dimTitleRes.data ?? []).map((t) => [t.title_key, t]),
   );
 
-  const subscriptionFacts: SubscriptionFactRecord[] = (factSubsRes.data ?? []).map((s) => ({
-    id: String(s.source_sub_key),
-    orgSlug: "anime",
-    userId: String(s.user_key),
-    subscriptionType: String(s.subscription_type),
-    subscriptionCount: Number(s.subscription_count ?? 1),
-    activeCount: Number(s.active_count ?? 1),
-    mrrUsd: Number(s.mrr_amount ?? 0),
-    startedAt: String(s.loaded_at),
-    source: "live_supabase",
-  }));
+  // Derive clean subscription cohorts from Bronze src_anime.subscriptions (ignoring stale seeded fact_subs)
+  const subscriptionFacts: SubscriptionFactRecord[] = (() => {
+    if (animeSubsRaw.length > 0) {
+      const planGroups = new Map<
+        string,
+        { total: number; active: number; latestAt: string; userId: string }
+      >();
+      for (const s of animeSubsRaw) {
+        const plan = String(s.plan || "free");
+        const prev = planGroups.get(plan) ?? {
+          total: 0,
+          active: 0,
+          latestAt: String(s.created_at || new Date().toISOString()),
+          userId: String(s.user_id || "anime-user"),
+        };
+        prev.total += 1;
+        if (!s.status || String(s.status).toLowerCase() === "active") {
+          prev.active += 1;
+        }
+        if (s.created_at && String(s.created_at) > prev.latestAt) {
+          prev.latestAt = String(s.created_at);
+        }
+        planGroups.set(plan, prev);
+      }
+      const planPhp = (p: string) =>
+        p.toLowerCase() === "free" ? 0 : p.toLowerCase() === "premium" ? 199 : 99;
+      return Array.from(planGroups.entries()).map(([plan, stats], idx) => ({
+        id: `anime-sub-live-${idx + 1}`,
+        orgSlug: "anime",
+        userId: stats.userId,
+        subscriptionType: plan,
+        subscriptionCount: stats.total,
+        activeCount: stats.active,
+        mrrUsd: Number(((stats.active * planPhp(plan)) / 58).toFixed(2)),
+        startedAt: stats.latestAt,
+        source: "live_supabase",
+      }));
+    }
+    return (factSubsRes.data ?? [])
+      .filter((s) => String(s.source_sub_key).startsWith("anime-sub-live-"))
+      .map((s) => ({
+        id: String(s.source_sub_key),
+        orgSlug: "anime",
+        userId: String(s.user_key),
+        subscriptionType: String(s.subscription_type),
+        subscriptionCount: Number(s.subscription_count ?? 1),
+        activeCount: Number(s.active_count ?? 1),
+        mrrUsd: Number(s.mrr_amount ?? 0),
+        startedAt: String(s.loaded_at),
+        source: "live_supabase",
+      }));
+  })();
 
-  const engagementFacts: EngagementFactRecord[] = (factEngRes.data ?? []).map((e) => {
+  const engagementFacts: EngagementFactRecord[] = (factEngRes.data ?? [])
+    .filter((e) => {
+      const k = String(e.source_engagement_key || "");
+      return k.startsWith("eng-manga-live-") || k.startsWith("eng-anime-live-");
+    })
+    .map((e) => {
     const slug = orgSlugByKey.get(e.org_key) === "anime" ? "anime" : "manga";
     const tInfo = titleByKey.get(e.title_key);
     return {
@@ -472,5 +624,6 @@ export async function loadSnapshotFromWarehouse(
       inventoryMovements,
       orderStatusEvents,
     },
+    merchSuppliersCount: merchSupsRaw.length,
   };
 }

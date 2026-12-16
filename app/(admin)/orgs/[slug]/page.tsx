@@ -1,7 +1,7 @@
 "use client";
 
 import { useWorkspace } from "@/components/loxada/admin-shell";
-import { HorizontalRankBarSvg } from "@/components/loxada/charts";
+import { HorizontalRankBarSvg, DonutPieChartSvg } from "@/components/loxada/charts";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -174,7 +174,7 @@ export default function OrganizationDashboardPage() {
                 ? `${snapshot.intelligence?.audienceHealth.animePaidSubs ?? activeSubsCount}/${snapshot.intelligence?.audienceHealth.animeTotalSubs ?? activeSubsCount} Paid`
                 : slug === "manga"
                   ? `${money(snapshot.intelligence?.audienceHealth.mangaPrintRevUsd ?? 0)} Print`
-                  : `${snapshot.intelligence?.supplyHealth.trackedVariantProducts ?? 0}/${orgProducts.length}`}
+                  : `${snapshot.intelligence?.supplyHealth.trackedVariantProducts ?? 0} / ${orgProducts.length} SKUs w/ Sizes`}
             </div>
             <p className="text-xs text-muted-foreground">
               {slug === "anime"
@@ -235,11 +235,11 @@ export default function OrganizationDashboardPage() {
           <CardContent className="space-y-1">
             <div className="text-2xl font-bold">
               {slug === "anime"
-                ? `${orgProducts.length} / ${orgEngagement.reduce((s, e) => s + e.episodeOrChapterCount, 0)} ep`
+                ? `${orgProducts.length} Titles • ${orgEngagement.reduce((s, e) => s + e.episodeOrChapterCount, 0)} Eps`
                 : slug === "manga"
-                  ? orgEngagement
+                  ? `${orgEngagement
                       .reduce((s, e) => s + e.followsOrFavorites, 0)
-                      .toLocaleString()
+                      .toLocaleString()} Follows`
                   : money(
                       (snapshot.ops?.returnsRefunds ?? [])
                         .filter((r) => r.orgSlug === "merchandise")
@@ -385,6 +385,34 @@ export default function OrganizationDashboardPage() {
                     </span>
                   </div>
                 ))}
+            </CardContent>
+          </Card>
+
+          <Card className="lg:col-span-2">
+            <CardHeader className="pb-3">
+              <CardTitle className="text-base">
+                Merchandise Title Concentration (Franchise Share)
+              </CardTitle>
+              <CardDescription>
+                Share of store sales across individual licensed series inside Merchandise
+              </CardDescription>
+            </CardHeader>
+            <CardContent>
+              <DonutPieChartSvg
+                slices={(snapshot.intelligence?.topFranchisesPie ?? []).map((f) => ({
+                  label: f.label,
+                  value: f.valueUsd,
+                  sharePct: f.sharePct,
+                }))}
+                centerLabel="Store Total"
+                centerValue={money(
+                  (snapshot.intelligence?.topFranchisesPie ?? []).reduce(
+                    (s, f) => s + f.valueUsd,
+                    0,
+                  ),
+                )}
+                valueFormatter={money}
+              />
             </CardContent>
           </Card>
         </div>

@@ -289,6 +289,23 @@ export function generateLivePrescriptiveDecisions(
     const cancelRate = (merchCancelled.length / merchTxs.length) * 100;
     const returnRate = (merchReturns.length / merchTxs.length) * 100;
     if (cancelRate >= 8 || merchReturns.length >= 10) {
+      const monthLeakCounts = new Map<string, number>();
+      for (const c of merchCancelled) {
+        const ym = c.txDate.slice(0, 7);
+        if (/^\d{4}-\d{2}$/.test(ym)) {
+          monthLeakCounts.set(ym, (monthLeakCounts.get(ym) ?? 0) + 1);
+        }
+      }
+      for (const r of merchReturns) {
+        const ym = r.createdAt.slice(0, 7);
+        if (/^\d{4}-\d{2}$/.test(ym)) {
+          monthLeakCounts.set(ym, (monthLeakCounts.get(ym) ?? 0) + 1);
+        }
+      }
+      const peakLeakMonth = Array.from(monthLeakCounts.entries()).sort(
+        (a, b) => b[1] - a[1],
+      )[0]?.[0];
+
       list.push({
         id: "live-merch-cancellations",
         title: "Reduce Merchandise Cancellations & Returns",
@@ -298,8 +315,9 @@ export function generateLivePrescriptiveDecisions(
           "Cancellation Rate": `${cancelRate.toFixed(1)}%`,
           "Cancelled Items": merchCancelled.length,
           "Returned Orders": `${merchReturns.length} (${returnRate.toFixed(1)}%)`,
+          ...(peakLeakMonth ? { "Peak Leak Month": peakLeakMonth } : {}),
         },
-        recommendationText: `${merchCancelled.length} cancelled order items and ${merchReturns.length} returns are cutting into Merchandise profits. Ask the Merch team to review pre-shipping wait times and why returns spiked in December.`,
+        recommendationText: `${merchCancelled.length} cancelled order items and ${merchReturns.length} returns are cutting into Merchandise profits${peakLeakMonth ? ` (highest volume in ${peakLeakMonth})` : ""}. Ask the Merch team to review pre-shipping wait times and return causes.`,
         status: "pending",
       });
     }
@@ -324,7 +342,7 @@ export function generateLivePrescriptiveDecisions(
       targetOrgSlug: "merchandise",
       supportingMetrics: {
         "Items Tracking Sizes": `${trackedProds} of ${merchProducts.length}`,
-        "Active Restock Suppliers": `${activeSuppliers} of 6`,
+        "Active Restock Suppliers": `${activeSuppliers} active`,
       },
       recommendationText: `${merchProducts.length - trackedProds} Merchandise products do not track stock per size (XS–XL), and only ${activeSuppliers} supplier handled all restock orders. Consider onboarding backup suppliers and adding size counts to best-sellers.`,
       status: "pending",

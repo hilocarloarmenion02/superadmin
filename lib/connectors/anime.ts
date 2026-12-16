@@ -1,4 +1,8 @@
-import { fetchSupabaseRestAll } from "@/lib/connectors/rest";
+import {
+  fetchSupabaseAuthUsersAll,
+  fetchSupabaseRestAll,
+  SupabaseAuthAdminUser,
+} from "@/lib/connectors/rest";
 import {
   EngagementFactRecord,
   EtlQualityLog,
@@ -290,8 +294,8 @@ export async function extractAnimeLive(
     });
   }
 
-  // Probe user-scoped / RLS-guarded tables (subscriptions, payment_requests, favorites)
-  const [subsRes, payReqRes, favsRes] = await Promise.all([
+  // Probe user-scoped / RLS-guarded tables (subscriptions, payment_requests, favorites, admin_users) + Supabase Auth admin emails
+  const [subsRes, payReqRes, favsRes, adminRes, authUsersRes] = await Promise.all([
     fetchSupabaseRestAll<AnimeSubscriptionRow>(
       url,
       key,
@@ -307,7 +311,21 @@ export async function extractAnimeLive(
       key,
       "favorites?select=user_id,anime_id,created_at&order=user_id.asc,anime_id.asc",
     ),
+    fetchSupabaseRestAll<{ user_id: string }>(
+      url,
+      key,
+      "admin_users?select=user_id",
+    ),
+    fetchSupabaseAuthUsersAll(url, key),
   ]);
+
+  const adminUserIds = new Set(
+    (adminRes.ok && adminRes.data ? adminRes.data : []).map((a) => a.user_id),
+  );
+  const authById = new Map<string, SupabaseAuthAdminUser>();
+  if (authUsersRes.ok && authUsersRes.data) {
+    for (const au of authUsersRes.data) authById.set(au.id, au);
+  }
 
   const subscriptionsLiveAccessible = Boolean(
     subsRes.ok && subsRes.data && subsRes.data.length > 0,
@@ -489,6 +507,12 @@ export async function extractAnimeLive(
             ? "cancelled"
             : "processing";
       const prIdStr = String(pr.id);
+      const auth = authById.get(pr.user_id);
+      const email = auth?.email || `${pr.user_id.slice(0, 8)}@anime.loxada.com`;
+      const displayName =
+        auth?.fullName ||
+        (auth?.email ? auth.email.split("@")[0] : null) ||
+        `Anime User ${pr.user_id.slice(0, 8)}`;
 
       return {
         id: `anime-pr-${prIdStr}`,
@@ -496,8 +520,8 @@ export async function extractAnimeLive(
         orgSlug: "anime",
         orgName: "Anime",
         customerId: pr.user_id,
-        customerName: `Anime User ${pr.user_id.slice(0, 8)}`,
-        customerEmail: `${pr.user_id.slice(0, 8)}@anime.loxada.com`,
+        customerName: displayName,
+        customerEmail: email,
         titleName: pr.plan || "Anime Subscription",
         productName: `Anime Plan: ${pr.plan || "Premium"}`,
         quantity: 1,
@@ -549,22 +573,38 @@ export async function extractAnimeLive(
     txByUser.set(tx.customerId, arr);
   }
   const animeUserIds = new Set([...subByUser.keys(), ...txByUser.keys()]);
+  for (const au of authById.values()) {
+    if (!adminUserIds.has(au.id)) animeUserIds.add(au.id);
+  }
   for (const uid of animeUserIds) {
     const sub = subByUser.get(uid);
+    const auth = authById.get(uid);
     const uTx = txByUser.get(uid) ?? [];
     const spent = uTx
       .filter((t) => t.paymentStatus === "paid")
       .reduce((s, t) => s + t.totalAmountUsd, 0);
+    const email = auth?.email || `${uid.slice(0, 8)}@anime.loxada.com`;
+    const displayName =
+      auth?.fullName ||
+      (auth?.email ? auth.email.split("@")[0] : null) ||
+      `Anime Subscriber ${uid.slice(0, 8)}`;
     customers.push({
       id: uid,
-      name: `Anime Subscriber ${uid.slice(0, 8)}`,
-      email: `${uid.slice(0, 8)}@anime.loxada.com`,
+      name: displayName,
+      email,
       primaryOrgSlug: "anime",
       accountType: sub?.plan || "subscriber",
       accountStatus: sub?.status === "cancelled" ? "suspended" : "active",
       totalOrders: uTx.length,
       totalSpentUsd: Number(spent.toFixed(2)),
-      lastActivityAt: uTx[0]?.txDate || sub?.created_at || now,
+      createdAt: auth?.createdAt || sub?.created_at || undefined,
+      lastSignInAt: auth?.lastSignInAt || undefined,
+      lastActivityAt:
+        uTx[0]?.txDate ||
+        auth?.lastSignInAt ||
+        sub?.created_at ||
+        auth?.createdAt ||
+        now,
       rfmSegment:
         spent > 40 ? "Champions" : spent > 15 ? "Loyal" : "Potential",
     });

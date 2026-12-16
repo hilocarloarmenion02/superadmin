@@ -1,4 +1,8 @@
-import { fetchSupabaseRestAll } from "@/lib/connectors/rest";
+import {
+  fetchSupabaseAuthUsersAll,
+  fetchSupabaseRestAll,
+  SupabaseAuthAdminUser,
+} from "@/lib/connectors/rest";
 import {
   EngagementFactRecord,
   EtlQualityLog,
@@ -400,6 +404,7 @@ export async function extractMangaLive(
     opExRes,
     refundsRes,
     invMovRes,
+    authUsersRes,
   ] = await Promise.all([
     fetchSupabaseRestAll<MangaOrderRow>(
       url,
@@ -446,7 +451,13 @@ export async function extractMangaLive(
       key,
       "inventory_movements?select=id,product_id,movement_type,quantity_change,reference,note,created_at&order=created_at.desc",
     ),
+    fetchSupabaseAuthUsersAll(url, key),
   ]);
+
+  const authById = new Map<string, SupabaseAuthAdminUser>();
+  if (authUsersRes.ok && authUsersRes.data) {
+    for (const au of authUsersRes.data) authById.set(au.id, au);
+  }
 
   const rawOrders = ordersRes.ok && ordersRes.data ? ordersRes.data : [];
   const rawProfiles = profilesRes.ok && profilesRes.data ? profilesRes.data : [];
@@ -494,6 +505,7 @@ export async function extractMangaLive(
       ordersWithItems.add(ord.id);
       const prod = prodMap.get(item.product_id);
       const prof = profileMap.get(ord.user_id);
+      const auth = authById.get(ord.user_id);
       const unitUsd = toUsdBase(item.unit_price);
       const rawUnitCost = item.unit_cost ?? prod?.acquisition_cost;
       const unitCostUsd =
@@ -510,9 +522,10 @@ export async function extractMangaLive(
         customerName:
           ord.recipient ||
           prof?.display_name ||
+          auth?.fullName ||
           `Reader ${ord.user_id.slice(0, 8)}`,
         customerEmail:
-          prof?.email || `${ord.user_id.slice(0, 8)}@manga.loxada.com`,
+          prof?.email || auth?.email || `${ord.user_id.slice(0, 8)}@manga.loxada.com`,
         titleName:
           prod?.title.replace(/\s+Vol\.\s*\d+.*$/i, "").trim() ||
           item.title_snapshot ||
@@ -534,6 +547,7 @@ export async function extractMangaLive(
     for (const ord of rawOrders) {
       if (ordersWithItems.has(ord.id)) continue;
       const prof = profileMap.get(ord.user_id);
+      const auth = authById.get(ord.user_id);
       const totalUsd = toUsdBase(ord.total);
       transactions.push({
         id: `manga-ord-${ord.id}`,
@@ -544,9 +558,10 @@ export async function extractMangaLive(
         customerName:
           ord.recipient ||
           prof?.display_name ||
+          auth?.fullName ||
           `Reader ${ord.user_id.slice(0, 8)}`,
         customerEmail:
-          prof?.email || `${ord.user_id.slice(0, 8)}@manga.loxada.com`,
+          prof?.email || auth?.email || `${ord.user_id.slice(0, 8)}@manga.loxada.com`,
         titleName: "Manga & Light Novel Order",
         productName: `Order ${ord.order_number}`,
         quantity: 1,
@@ -589,17 +604,26 @@ export async function extractMangaLive(
     for (const prof of rawProfiles) {
       const uOrders = ordersByUser.get(prof.id) ?? [];
       if (prof.role !== "customer" && uOrders.length === 0) continue;
+      const auth = authById.get(prof.id);
       const spentUsd = uOrders.reduce((s, o) => s + toUsdBase(o.total), 0);
       customers.push({
         id: prof.id,
-        name: prof.display_name || "Manga Reader",
-        email: prof.email || `${prof.id.slice(0, 8)}@manga.loxada.com`,
+        name: prof.display_name || auth?.fullName || "Manga Reader",
+        email:
+          prof.email || auth?.email || `${prof.id.slice(0, 8)}@manga.loxada.com`,
         primaryOrgSlug: "manga",
         accountType: prof.role || "customer",
         accountStatus: prof.status === "suspended" ? "suspended" : "active",
         totalOrders: uOrders.length,
         totalSpentUsd: Number(spentUsd.toFixed(2)),
-        lastActivityAt: uOrders[0]?.created_at || prof.created_at,
+        createdAt: prof.created_at || auth?.createdAt || undefined,
+        lastSignInAt: auth?.lastSignInAt || undefined,
+        lastActivityAt:
+          uOrders[0]?.created_at ||
+          auth?.lastSignInAt ||
+          prof.created_at ||
+          auth?.createdAt ||
+          now,
         rfmSegment:
           spentUsd > 120
             ? "Champions"
